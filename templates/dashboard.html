@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — Patrol Monitoring System{% endblock %}
+{% block header_extra %}
+<a href="{{ url_for('logout') }}" class="text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-slate-100 transition-colors">Log out</a>
+{% endblock %}
+{% block content %}
+<div class="px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div class="rounded-xl bg-white dark:bg-slate-800 shadow-lg shadow-slate-200/50 dark:shadow-slate-900/50 border border-slate-200 dark:border-slate-700 p-5 transition-colors flex flex-row items-center justify-between gap-4">
+            <div class="min-w-0 flex-1">
+                <p class="text-sm font-medium text-slate-500 dark:text-slate-400">Total Emergency Alerts</p>
+                <p id="stat-total-alerts" class="mt-1 text-2xl sm:text-3xl font-bold text-slate-800 dark:text-slate-100">—</p>
+                <div class="mt-2 flex flex-wrap gap-3 text-xs text-slate-500 dark:text-slate-400">
+                    <span class="flex items-center gap-1"><span class="inline-block w-2 h-2 rounded-full bg-green-500"></span> Active</span>
+                    <span class="flex items-center gap-1"><span class="inline-block w-2 h-2 rounded-full bg-slate-400"></span> Acknowledged</span>
+                </div>
+            </div>
+            <div class="flex-shrink-0 w-[64px] h-[64px] sm:w-[72px] sm:h-[72px] flex items-center justify-center">
+                <canvas id="alerts-pie-chart" class="max-w-full max-h-full" width="64" height="64" aria-label="Pie chart: Active vs Acknowledged alerts"></canvas>
+            </div>
+        </div>
+        <div class="rounded-xl bg-white dark:bg-slate-800 shadow-lg shadow-slate-200/50 dark:shadow-slate-900/50 border border-slate-200 dark:border-slate-700 p-5 transition-colors flex flex-row items-center justify-between gap-4">
+            <div class="min-w-0 flex-1">
+                <p class="text-sm font-medium text-slate-500 dark:text-slate-400">Patrol Devices Reporting</p>
+                <p id="stat-devices" class="mt-1 text-2xl sm:text-3xl font-bold text-slate-800 dark:text-slate-100">—</p>
+            </div>
+            <div class="flex-shrink-0 w-10 h-10 sm:w-12 sm:h-12 rounded-lg bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center p-1.5">
+                <img src="{{ url_for('static', filename='images/radio.png') }}" alt="Patrol devices reporting" class="w-full h-full object-contain opacity-90 dark:opacity-80" />
+            </div>
+        </div>
+        <div class="rounded-xl bg-white dark:bg-slate-800 shadow-lg shadow-slate-200/50 dark:shadow-slate-900/50 border border-slate-200 dark:border-slate-700 p-5 transition-colors sm:col-span-2 lg:col-span-1">
+            <p class="text-sm font-medium text-slate-500 dark:text-slate-400">Last update</p>
+            <p id="stat-last-update" class="mt-1 text-lg font-semibold text-slate-700 dark:text-slate-300">—</p>
+        </div>
+    </div>
+
+    <div class="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        <div class="xl:col-span-1 order-2 xl:order-1">
+            <div class="rounded-xl bg-white dark:bg-slate-800 shadow-lg shadow-slate-200/50 dark:shadow-slate-900/50 border border-slate-200 dark:border-slate-700 overflow-hidden transition-colors">
+                <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                    <h2 class="text-base font-semibold text-slate-800 dark:text-slate-100">Latest Alerts</h2>
+                    <div class="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-400"><span class="flex items-center gap-1.5"><span class="status-dot recent"></span> Active — acknowledge to clear</span></div>
+                </div>
+                <div id="alerts-list" class="max-h-[320px] overflow-y-auto divide-y divide-slate-200 dark:divide-slate-700">
+                    <p class="p-4 text-slate-500 dark:text-slate-400 text-sm">Loading…</p>
+                </div>
+            </div>
+        </div>
+        <div class="xl:col-span-2 order-1 xl:order-2">
+            <div class="rounded-xl bg-white dark:bg-slate-800 shadow-lg shadow-slate-200/50 dark:shadow-slate-900/50 border border-slate-200 dark:border-slate-700 overflow-hidden transition-colors">
+                <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                    <h2 class="text-base font-semibold text-slate-800 dark:text-slate-100">Patrol Locations</h2>
+                    <div class="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-400"><span class="flex items-center gap-1.5"><span class="map-legend-dot map-legend-recent"></span> Active — acknowledge in list or popup to clear</span></div>
+                </div>
+                <div id="map" class="w-full h-[360px] sm:h-[420px] min-h-[280px] bg-slate-200 dark:bg-slate-700"></div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+{% endblock %}

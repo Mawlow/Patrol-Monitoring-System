@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Create Admin — Patrol Monitoring System{% endblock %}
+{% block content %}
+<div class="min-h-[calc(100vh-4rem)] flex items-center justify-center px-4 py-12">
+    <div class="w-full max-w-sm">
+        <div class="rounded-2xl bg-white dark:bg-slate-800 shadow-xl shadow-slate-200/50 dark:shadow-slate-900/50 border border-slate-200 dark:border-slate-700 p-6 sm:p-8 transition-colors">
+            <div class="text-center mb-6">
+                <h2 class="text-xl font-bold text-slate-800 dark:text-slate-100">Create Admin Account</h2>
+                <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Register the only admin. This can be done once.</p>
+            </div>
+            {% if error %}
+            <div class="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300 text-sm">{{ error }}</div>
+            {% endif %}
+            <form method="post" action="{{ url_for('register') }}" class="space-y-4">
+                <div>
+                    <label for="username" class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Username</label>
+                    <input type="text" id="username" name="username" required autocomplete="username" minlength="2" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:ring-2 focus:ring-amber-500 focus:border-amber-500 transition-colors" placeholder="Choose a username">
+                </div>
+                <div>
+                    <label for="password" class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Password</label>
+                    <input type="password" id="password" name="password" required autocomplete="new-password" minlength="6" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:ring-2 focus:ring-amber-500 focus:border-amber-500 transition-colors" placeholder="At least 6 characters">
+                </div>
+                <button type="submit" class="w-full py-2.5 px-4 rounded-lg font-medium bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white shadow-md transition-all focus:ring-2 focus:ring-amber-500 focus:ring-offset-2 dark:focus:ring-offset-slate-800">Register admin</button>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}
