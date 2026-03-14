@@ -1,5 +1,7 @@
 """Patrol Monitoring System - Flask application."""
 import os
+import time
+import threading
 from functools import wraps
 from flask import Flask, request, jsonify, render_template, redirect, url_for, session
 
@@ -15,16 +17,93 @@ from models import (
     get_user_count,
     create_user,
     get_user_by_username,
-    seed_mock_alerts,
     set_alert_acknowledged,
+    clear_all_alerts,
+    get_setting,
+    set_setting,
 )
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "change-me-in-production-patrol-monitoring")
 
+# Receiver: use settings from dashboard (DB) first, then env vars
+def _receiver_ip():
+    return get_setting("receiver_ip") or os.environ.get("RECEIVER_IP", "").strip()
+
+
+def _receiver_port():
+    p = get_setting("receiver_port") or os.environ.get("RECEIVER_PORT", "8080")
+    try:
+        return int(p)
+    except (TypeError, ValueError):
+        return 8080
+
+
+def _receiver_poll_interval():
+    i = get_setting("receiver_poll_interval") or os.environ.get("RECEIVER_POLL_INTERVAL", "5")
+    try:
+        return max(2, min(int(i), 120))
+    except (TypeError, ValueError):
+        return 5
+
+
+# Dedup: avoid inserting the same alert from receiver within a short window
+_receiver_seen = set()
+_receiver_seen_max = 200
+# Last successful poll time (for "ESP32 connected" indicator)
+_receiver_last_ok = None
+
+
+def _poll_receiver():
+    """Background thread: poll ESP32 receiver IP for alerts and insert into DB. Uses dashboard settings."""
+    try:
+        import urllib.request
+    except ImportError:
+        return
+    global _receiver_seen, _receiver_last_ok
+    while True:
+        interval = _receiver_poll_interval()
+        time.sleep(interval)
+        ip = _receiver_ip()
+        if not ip:
+            continue
+        port = _receiver_port()
+        try:
+            url = "http://%s:%d/api/alerts" % (ip, port)
+            req = urllib.request.Request(url)
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = resp.read().decode()
+            _receiver_last_ok = time.time()
+            import json
+            parsed = json.loads(data)
+            alerts = parsed.get("alerts") or []
+            for a in alerts:
+                device_id = str(a.get("device_id", ""))
+                try:
+                    lat = float(a.get("latitude", 0))
+                    lon = float(a.get("longitude", 0))
+                except (TypeError, ValueError):
+                    continue
+                alert_type = str(a.get("alert_type", "patrol_emergency"))
+                key = (device_id, round(lat, 5), round(lon, 5))
+                if key in _receiver_seen:
+                    continue
+                with app.app_context():
+                    insert_alert(device_id, lat, lon, alert_type)
+                _receiver_seen.add(key)
+                if len(_receiver_seen) > _receiver_seen_max:
+                    _receiver_seen = set(list(_receiver_seen)[-_receiver_seen_max // 2 :])
+                print("Alert from receiver: %s at %.5f, %.5f -> dashboard" % (device_id, lat, lon))
+        except Exception as e:
+            print("Receiver poll failed (check IP/port and that receiver is running main.py): %s" % e)
+
+
 with app.app_context():
     init_db()
-    seed_mock_alerts()
+
+# Always start poller; it reads receiver IP from dashboard settings (or env) each cycle
+t = threading.Thread(target=_poll_receiver, daemon=True)
+t.start()
 
 
 def login_required(f):
@@ -94,6 +173,28 @@ def dashboard():
     return render_template("dashboard.html", username=session.get("username"))
 
 
+@app.route("/settings", methods=["GET", "POST"])
+@login_required
+def settings():
+    """Dashboard settings: ESP32 receiver IP so the web server connects to the receiver."""
+    if request.method == "POST":
+        receiver_ip = (request.form.get("receiver_ip") or "").strip()
+        receiver_port = (request.form.get("receiver_port") or "8080").strip()
+        receiver_poll_interval = (request.form.get("receiver_poll_interval") or "5").strip()
+        set_setting("receiver_ip", receiver_ip)
+        set_setting("receiver_port", receiver_port)
+        set_setting("receiver_poll_interval", receiver_poll_interval)
+        return redirect(url_for("settings", saved=1))
+    return render_template(
+        "settings.html",
+        username=session.get("username"),
+        receiver_ip=get_setting("receiver_ip") or os.environ.get("RECEIVER_IP", ""),
+        receiver_port=get_setting("receiver_port") or os.environ.get("RECEIVER_PORT", "8080"),
+        receiver_poll_interval=get_setting("receiver_poll_interval") or os.environ.get("RECEIVER_POLL_INTERVAL", "5"),
+        saved=request.args.get("saved"),
+    )
+
+
 @app.route("/api/emergency", methods=["POST"])
 def api_emergency():
     if not request.is_json:
@@ -119,6 +220,82 @@ def api_emergency():
         return jsonify({"error": str(e)}), 500
 
 
+# Consider receiver "connected" if last successful poll was within this many seconds
+RECEIVER_CONNECTED_THRESHOLD_SEC = 30
+
+
+@app.route("/api/receiver-test", methods=["GET"])
+@login_required
+def api_receiver_test():
+    """Try to fetch GET /api/alerts from the receiver; return success or error message."""
+    ip = _receiver_ip()
+    if not ip:
+        return jsonify({"ok": False, "message": "No receiver IP set. Enter it in Settings and save."})
+    port = _receiver_port()
+    try:
+        import urllib.request
+        url = "http://%s:%d/api/alerts" % (ip, port)
+        req = urllib.request.Request(url)
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = resp.read().decode()
+        import json
+        parsed = json.loads(data)
+        alerts = parsed.get("alerts") or []
+        return jsonify({
+            "ok": True,
+            "message": "Connected. Receiver returned %d alert(s). Alerts will appear on the dashboard when the button is pressed." % len(alerts),
+        })
+    except Exception as e:
+        err = str(e)
+        if "timed out" in err.lower() or "timeout" in err.lower():
+            hint = "Timeout: receiver not responding. Same WiFi? Is main.py running on the ESP32?"
+        elif "refused" in err.lower() or "111" in err:
+            hint = "Connection refused. Is the receiver running main.py on port %d?" % port
+        elif "no route" in err.lower() or "113" in err or "network" in err.lower():
+            hint = "No route to receiver. Put this PC and the ESP32 on the same WiFi/LAN (e.g. both 192.168.1.x)."
+        else:
+            hint = "Check IP, port, and that main.py is running on the receiver (same network)."
+        return jsonify({
+            "ok": False,
+            "message": "%s — %s" % (hint, err),
+        })
+
+
+@app.route("/api/receiver-status", methods=["GET"])
+@login_required
+def api_receiver_status():
+    """Return whether the ESP32 receiver is reachable (for dashboard indicator)."""
+    ip = _receiver_ip()
+    if not ip:
+        return jsonify({
+            "connected": False,
+            "receiver_ip": "",
+            "last_ok": None,
+            "message": "No receiver IP configured. Set it in Settings.",
+        })
+    last_ok = _receiver_last_ok
+    now = time.time()
+    connected = last_ok is not None and (now - last_ok) <= RECEIVER_CONNECTED_THRESHOLD_SEC
+    return jsonify({
+        "connected": connected,
+        "receiver_ip": ip,
+        "last_ok": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(last_ok)) if last_ok else None,
+        "message": "Connected" if connected else "Waiting for receiver or receiver offline.",
+    })
+
+
+def _created_at_to_iso_utc(created_at):
+    """Convert DB created_at (UTC 'YYYY-MM-DD HH:MM:SS' or already ISO) to ISO 8601 with Z for accurate client display."""
+    if not created_at:
+        return created_at
+    s = str(created_at).strip()
+    if "T" in s and s.endswith("Z"):
+        return s
+    if " " in s:
+        return s.replace(" ", "T", 1) + ".000Z"
+    return s + "Z"
+
+
 @app.route("/api/alerts", methods=["GET"])
 @login_required
 def api_alerts():
@@ -127,6 +304,9 @@ def api_alerts():
     alerts = get_all_alerts(limit=limit)
     recent_seconds = request.args.get("recent_seconds", 300, type=int)
     recent_device_ids = get_recent_device_ids(seconds=recent_seconds)
+    for a in alerts:
+        if a.get("created_at") is not None:
+            a["created_at"] = _created_at_to_iso_utc(a["created_at"])
     return jsonify({
         "alerts": alerts,
         "total_count": get_alert_count(),
@@ -141,6 +321,14 @@ def api_acknowledge_alert(alert_id):
     if set_alert_acknowledged(alert_id):
         return jsonify({"success": True, "message": "Alert acknowledged"})
     return jsonify({"error": "Alert not found or already acknowledged"}), 404
+
+
+@app.route("/api/alerts/clear", methods=["POST"])
+@login_required
+def api_clear_all_alerts():
+    """Remove all alerts from the database (dashboard and list will be empty)."""
+    count = clear_all_alerts()
+    return jsonify({"success": True, "message": "All alerts cleared", "deleted": count})
 
 
 if __name__ == "__main__":

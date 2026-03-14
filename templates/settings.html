@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Settings — Patrol Monitoring System{% endblock %}
+{% block header_extra %}
+<a href="{{ url_for('dashboard') }}" class="text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-slate-100 transition-colors">Dashboard</a>
+<a href="{{ url_for('settings') }}" class="text-sm font-medium text-amber-600 dark:text-amber-400 hover:text-amber-700 dark:hover:text-amber-300 transition-colors">Settings</a>
+<a href="{{ url_for('logout') }}" class="text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-slate-100 transition-colors">Log out</a>
+{% endblock %}
+{% block content %}
+<div class="px-4 sm:px-6 lg:px-8 py-6 max-w-2xl">
+    <div class="rounded-xl bg-white dark:bg-slate-800 shadow-lg shadow-slate-200/50 dark:shadow-slate-900/50 border border-slate-200 dark:border-slate-700 p-6 transition-colors">
+        <h2 class="text-lg font-semibold text-slate-800 dark:text-slate-100 mb-1">Settings</h2>
+        <p class="text-sm text-slate-500 dark:text-slate-400 mb-4">Set the ESP32 receiver IP so the web server can receive alerts when the patrol button is pressed.</p>
+        <div class="mb-6 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-sm">
+            <strong>Flask ↔ ESP32 connection (required for alerts to appear):</strong><br>
+            1. Run <strong>main.py</strong> on the <strong>receiver</strong> ESP32. Note the <strong>RECEIVER IP</strong> it prints (e.g. 192.168.1.8).<br>
+            2. Enter that IP and port (8080) below, then click <strong>Save settings</strong>.<br>
+            3. <strong>Same network:</strong> The computer running this Flask server must be on the same WiFi/LAN as the ESP32 (e.g. both 192.168.1.x). If the PC is on a different subnet or WiFi, the server cannot reach the receiver.<br>
+            4. Click <strong>Test connection</strong> to verify. If it fails, check IP, port, and that the receiver is powered and running main.py.
+        </div>
+
+        {% if saved %}
+        <div class="mb-4 p-3 rounded-lg bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 text-green-800 dark:text-green-200 text-sm">
+            Settings saved. The server will use this receiver IP on the next poll cycle.
+        </div>
+        {% endif %}
+
+        <form method="post" action="{{ url_for('settings') }}" class="space-y-4">
+            <div>
+                <label for="receiver_ip" class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">ESP32 receiver IP address</label>
+                <input type="text" id="receiver_ip" name="receiver_ip" value="{{ receiver_ip }}"
+                       placeholder="e.g. 192.168.1.50"
+                       class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:ring-2 focus:ring-amber-500 focus:border-amber-500">
+                <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">The IP shown on the ESP32 receiver when it connects to WiFi (e.g. in Thonny serial or on the receiver’s display).</p>
+            </div>
+            <div>
+                <label for="receiver_port" class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Receiver port</label>
+                <input type="text" id="receiver_port" name="receiver_port" value="{{ receiver_port }}"
+                       placeholder="8080"
+                       class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:ring-2 focus:ring-amber-500 focus:border-amber-500 max-w-[8rem]">
+                <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">HTTP port on the receiver (default 8080). Must match the receiver’s config.</p>
+            </div>
+            <div>
+                <label for="receiver_poll_interval" class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Poll interval (seconds)</label>
+                <input type="number" id="receiver_poll_interval" name="receiver_poll_interval" value="{{ receiver_poll_interval }}"
+                       min="2" max="120" placeholder="5"
+                       class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:ring-2 focus:ring-amber-500 focus:border-amber-500 max-w-[8rem]">
+                <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">How often the server checks the receiver for new alerts (2–120 seconds).</p>
+            </div>
+            <div class="pt-2 flex flex-wrap gap-3 items-center">
+                <button type="submit" class="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-medium transition-colors focus:ring-2 focus:ring-amber-500 focus:ring-offset-2 dark:focus:ring-offset-slate-800">
+                    Save settings
+                </button>
+                <button type="button" id="test-receiver-btn" class="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 font-medium transition-colors">
+                    Test connection
+                </button>
+                <span id="test-receiver-result" class="text-sm"></span>
+            </div>
+        </form>
+    </div>
+</div>
+<script>
+document.getElementById("test-receiver-btn").addEventListener("click", function() {
+    var btn = this;
+    var result = document.getElementById("test-receiver-result");
+    btn.disabled = true;
+    result.textContent = "Testing...";
+    result.className = "text-sm text-slate-500 dark:text-slate-400";
+    fetch("/api/receiver-test", { credentials: "same-origin" })
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            result.textContent = data.message || (data.ok ? "OK" : "Failed");
+            result.className = "text-sm " + (data.ok ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400");
+        })
+        .catch(function() {
+            result.textContent = "Request failed";
+            result.className = "text-sm text-red-600 dark:text-red-400";
+        })
+        .finally(function() { btn.disabled = false; });
+});
+</script>
+{% endblock %}

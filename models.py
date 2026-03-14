@@ -1,6 +1,7 @@
 """Database models for Patrol Monitoring System."""
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timezone
 
 DATABASE = "database.db"
 
@@ -43,14 +44,45 @@ def init_db():
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+
+
+def has_recent_alert_at(device_id: str, latitude: float, longitude: float, within_seconds: int = 600) -> bool:
+    """True if an unacknowledged alert exists for this device at the same location (rounded to 4 decimals) within the last within_seconds."""
+    with get_db() as conn:
+        rlat, rlon = round(latitude, 4), round(longitude, 4)
+        row = conn.execute(
+            """
+            SELECT 1 FROM alerts
+            WHERE device_id = ? AND acknowledged_at IS NULL
+              AND datetime(created_at) >= datetime('now', ?)
+              AND round(latitude, 4) = ? AND round(longitude, 4) = ?
+            LIMIT 1
+            """,
+            (device_id, f"-{within_seconds} seconds", rlat, rlon),
+        ).fetchone()
+        return row is not None
+
+
+def _utc_now_iso() -> str:
+    """Current UTC time as SQLite timestamp string (YYYY-MM-DD HH:MM:SS) for consistent storage."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def insert_alert(device_id: str, latitude: float, longitude: float, alert_type: str):
-    """Insert a new emergency alert."""
+    """Insert a new emergency alert (skips if a recent duplicate at same location exists). Uses UTC for created_at."""
+    if has_recent_alert_at(device_id, latitude, longitude):
+        return None
+    created_at = _utc_now_iso()
     with get_db() as conn:
         cursor = conn.execute(
-            "INSERT INTO alerts (device_id, latitude, longitude, alert_type) VALUES (?, ?, ?, ?)",
-            (device_id, latitude, longitude, alert_type),
+            "INSERT INTO alerts (device_id, latitude, longitude, alert_type, created_at) VALUES (?, ?, ?, ?, ?)",
+            (device_id, latitude, longitude, alert_type, created_at),
         )
         return cursor.lastrowid
 
@@ -108,6 +140,13 @@ def set_alert_acknowledged(alert_id: int) -> bool:
         return cursor.rowcount > 0
 
 
+def clear_all_alerts() -> int:
+    """Delete all alerts from the database. Returns number of rows deleted."""
+    with get_db() as conn:
+        cursor = conn.execute("DELETE FROM alerts")
+        return cursor.rowcount
+
+
 def get_user_count():
     """Number of registered users. Used to allow only one admin (first registration)."""
     with get_db() as conn:
@@ -135,26 +174,18 @@ def get_user_by_username(username: str):
         return dict(row) if row else None
 
 
-def seed_mock_alerts():
-    """Insert mock patrol alerts for demo when the alerts table is empty."""
-    if get_alert_count() > 0:
-        return
-    base_lat, base_lng = 10.3157, 123.8854
-    mock_alerts = [
-        ("patrol_01", base_lat + 0.002, base_lng + 0.001, "patrol_emergency", "0 seconds"),
-        ("patrol_01", base_lat + 0.001, base_lng + 0.002, "patrol_emergency", "-2 minutes"),
-        ("patrol_02", base_lat - 0.001, base_lng + 0.003, "patrol_emergency", "-1 minutes"),
-        ("patrol_02", base_lat - 0.002, base_lng - 0.001, "patrol_emergency", "-15 minutes"),
-        ("patrol_03", base_lat + 0.003, base_lng - 0.002, "patrol_emergency", "-3 minutes"),
-        ("patrol_03", base_lat + 0.001, base_lng + 0.001, "patrol_emergency", "-1 hour"),
-        ("patrol_04", base_lat - 0.003, base_lng + 0.002, "patrol_emergency", "-5 minutes"),
-        ("patrol_05", base_lat + 0.002, base_lng - 0.003, "patrol_emergency", "-30 minutes"),
-        ("patrol_01", base_lat, base_lng, "patrol_emergency", "-4 minutes"),
-    ]
+def get_setting(key: str, default: str = "") -> str:
+    """Get a setting value by key. Returns default if not set."""
     with get_db() as conn:
-        for device_id, lat, lng, alert_type, time_mod in mock_alerts:
-            conn.execute(
-                """INSERT INTO alerts (device_id, latitude, longitude, alert_type, created_at)
-                   VALUES (?, ?, ?, ?, datetime('now', ?))""",
-                (device_id, lat, lng, alert_type, time_mod),
-            )
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return (row["value"] or "").strip() if row else default
+
+
+def set_setting(key: str, value: str) -> None:
+    """Set a setting value. Creates or updates."""
+    with get_db() as conn:
+        conn.execute(
+            "REPLACE INTO settings (key, value) VALUES (?, ?)",
+            (key, (value or "").strip()),
+        )
+

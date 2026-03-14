@@ -1,6 +1,9 @@
 (function () {
-    const POLL_INTERVAL_MS = 5000;
+    const POLL_INTERVAL_MS = 3000;
     const RECENT_SECONDS = 300;
+    var previousAlertIds = new Set();
+    var toastTimeoutIds = [];
+    // Map focused on Cebu City, Philippines (fallback when there are no alerts)
     const DEFAULT_CENTER = [10.3157, 123.8854];
     const DEFAULT_ZOOM = 13;
     let map = null;
@@ -8,7 +11,7 @@
     let alertsPieChart = null;
 
     function createMarkerIcon() {
-        var color = "#22c55e";
+        var color = "#ef4444";
         var html = '<div style="width:18px;height:18px;border-radius:50%;background:' + color + ';border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,0.3);"></div>';
         return L.divIcon({ html: html, className: "patrol-marker", iconSize: [18, 18], iconAnchor: [9, 9] });
     }
@@ -48,10 +51,10 @@
     }
 
     function updateMap(alerts, recentDeviceIds) {
-        if (!markersLayer) return;
+        if (!markersLayer || !map) return;
         markersLayer.clearLayers();
         var seen = new Set();
-        alerts.forEach(function (alert) {
+        (alerts || []).forEach(function (alert) {
             var key = alert.device_id + "_" + alert.id;
             if (seen.has(key)) return;
             seen.add(key);
@@ -60,6 +63,11 @@
             marker.bindPopup(popup);
             markersLayer.addLayer(marker);
         });
+        // When we have alerts from hardware, fit map to markers; otherwise keep default view
+        if (alerts && alerts.length > 0) {
+            var group = new L.featureGroup(markersLayer.getLayers());
+            if (group.getBounds().isValid()) map.fitBounds(group.getBounds(), { maxZoom: 16, padding: [20, 20] });
+        }
         markersLayer.eachLayer(function (layer) {
             if (layer.getPopup()) {
                 layer.on("popupopen", function () {
@@ -80,6 +88,19 @@
                 else res.json().then(function (data) { if (data && data.error) alert(data.error); });
             })
             .catch(function () { alert("Failed to acknowledge"); });
+    }
+
+    function clearAllAlerts() {
+        if (!confirm("Remove all alerts from the dashboard? This cannot be undone.")) return;
+        fetch("/api/alerts/clear", { method: "POST", credentials: "same-origin" })
+            .then(function (res) {
+                if (res.ok) {
+                    fetchAlerts();
+                } else {
+                    res.json().then(function (data) { if (data && data.error) alert(data.error); });
+                }
+            })
+            .catch(function () { alert("Failed to clear alerts"); });
     }
 
     function renderAlertsList(alerts, recentDeviceIds) {
@@ -120,6 +141,22 @@
         }
     }
 
+    function showNewAlertToast(deviceId) {
+        var container = document.getElementById("alert-toast-container");
+        if (!container) return;
+        var msg = deviceId ? "New alert from " + escapeHtml(deviceId) + " (button pressed)" : "New alert received";
+        var el = document.createElement("div");
+        el.className = "alert-toast pointer-events-auto px-4 py-3 rounded-lg shadow-lg border border-green-200 dark:border-green-800 bg-green-50 dark:bg-green-900/30 text-green-800 dark:text-green-200 text-sm font-medium";
+        el.setAttribute("role", "alert");
+        el.textContent = msg;
+        container.appendChild(el);
+        var tid = setTimeout(function () {
+            el.remove();
+            toastTimeoutIds = toastTimeoutIds.filter(function (id) { return id !== tid; });
+        }, 5000);
+        toastTimeoutIds.push(tid);
+    }
+
     function updateStats(data) {
         var totalEl = document.getElementById("stat-total-alerts");
         var devicesEl = document.getElementById("stat-devices");
@@ -141,9 +178,20 @@
             })
             .then(function (data) {
                 if (!data) return;
+                var alerts = data.alerts || [];
+                var currentIds = new Set(alerts.map(function (a) { return a.id; }));
+                var newIds = [];
+                currentIds.forEach(function (id) {
+                    if (!previousAlertIds.has(id)) newIds.push(id);
+                });
+                if (newIds.length > 0 && previousAlertIds.size > 0) {
+                    var newest = alerts.find(function (a) { return a.id === Math.max.apply(null, Array.from(newIds)); });
+                    showNewAlertToast(newest ? newest.device_id : null);
+                }
+                previousAlertIds = currentIds;
                 updateStats(data);
-                renderAlertsList(data.alerts || [], data.recent_device_ids || []);
-                updateMap(data.alerts || [], data.recent_device_ids || []);
+                renderAlertsList(alerts, data.recent_device_ids || []);
+                updateMap(alerts, data.recent_device_ids || []);
             })
             .catch(function (err) {
                 console.error("Failed to fetch alerts:", err);
@@ -152,10 +200,45 @@
             });
     }
 
+    function updateReceiverStatus(data) {
+        var dot = document.getElementById("receiver-dot");
+        var label = document.getElementById("receiver-label");
+        var ipEl = document.getElementById("receiver-ip");
+        if (!dot || !label) return;
+        if (data.connected) {
+            dot.className = "inline-block w-3 h-3 rounded-full bg-green-500";
+            dot.setAttribute("aria-label", "Connected");
+            label.textContent = "Connected";
+        } else {
+            dot.className = "inline-block w-3 h-3 rounded-full bg-slate-400";
+            dot.setAttribute("aria-label", "Not connected");
+            label.textContent = data.receiver_ip ? "Not connected" : "Not configured";
+        }
+        if (ipEl) {
+            ipEl.textContent = data.receiver_ip ? "IP: " + data.receiver_ip : "Set receiver IP in Settings";
+        }
+    }
+
+    function fetchReceiverStatus() {
+        fetch("/api/receiver-status", { credentials: "same-origin" })
+            .then(function (res) {
+                if (!res.ok) return null;
+                return res.json();
+            })
+            .then(function (data) {
+                if (data) updateReceiverStatus(data);
+            })
+            .catch(function () {});
+    }
+
     function init() {
         if (document.getElementById("map")) initMap();
+        var clearBtn = document.getElementById("clear-all-alerts-btn");
+        if (clearBtn) clearBtn.addEventListener("click", clearAllAlerts);
         fetchAlerts();
+        fetchReceiverStatus();
         setInterval(fetchAlerts, POLL_INTERVAL_MS);
+        setInterval(fetchReceiverStatus, POLL_INTERVAL_MS);
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
     else init();
