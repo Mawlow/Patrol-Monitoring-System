@@ -2,6 +2,10 @@
 
 Web dashboard for patrol emergency alerts. **Admin monitors the website**; when an officer presses the **emergency button** on the hardware (ESP32 + LoRa + GSM SIM800L), the **admin is notified on the dashboard** and can also receive an **SMS alert**.
 
+### Setup (step-by-step)
+
+**→ See [SETUP.md](SETUP.md)** for the full install: Python/Flask, firewall, first login, dashboard **Settings** (receiver IP), MicroPython sender/receiver config, LoRa matching, and verification.
+
 ---
 
 ## System scenario (two ESP32 boards)
@@ -176,7 +180,7 @@ Successful response: `201` with `{"success": true, "alert_id": 1, "message": "Em
 
 - The app uses **SQLite**.
 - The database file **`database.db`** is created automatically in the `patrol-monitoring` folder on first run.
-- Tables: `alerts`, `users`.
+- Tables: `alerts`, `users`, `settings` (e.g. receiver IP), `device_tracks` (last known / live map positions).
 - Alerts are added when the ESP32 receiver forwards them (or via POST `/api/emergency`). No mock data is seeded.
 
 ---
@@ -200,6 +204,8 @@ patrol-monitoring/
 ├── requirements.txt
 ├── database.db         # Created on first run
 ├── README.md           # This file
+├── SETUP.md            # Full system setup (Flask + ESP32 + network)
+├── CONNECTION.md       # Flask ↔ receiver connection
 ├── templates/          # HTML (dashboard, login, register)
 ├── static/
 │   ├── css/

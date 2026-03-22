@@ -1,5 +1,7 @@
 # Patrol Monitoring System – MicroPython (Thonny IDE)
 
+**Full stack setup (PC + WiFi + dashboard Settings):** see **[../SETUP.md](../SETUP.md)** in the repo root.
+
 The code is **split into two separate projects**, one per ESP32. There is no shared codebase and no MODE switch.
 
 | Board | Folder | What it does |
