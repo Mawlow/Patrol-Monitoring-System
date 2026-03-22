@@ -230,3 +230,25 @@ If you prefer the same pinout as the patrol device: NSS=5, **RST=14**, DIO0=4, S
 | **Arduino** | `arduino/patrol_monitoring/patrol_monitoring.ino` | `GPS_RX`, `GPS_TX`, `LORA_SS`, `LORA_RST`, `LORA_DIO0`, `BUTTON_PIN`; SPI uses default SCK/MISO/MOSI. |
 
 Change the pin numbers in the relevant config or `.ino` if your wiring uses different GPIOs. **Sender** defaults: NSS=5, RST=14, DIO0=4, LED=2, GPS TX→16/RX→17, SIM800L TX→25/RX→26. **Receiver** defaults (right-side only): NSS=5, RST=15, DIO0=4, SCK=18, MISO=19, MOSI=22.
+
+---
+
+## 12. Live tracking (green dot on dashboard map)
+
+The **green** marker is the patroller’s **last known GPS position** in Flask’s `device_tracks` table. It is updated by:
+
+1. **`POST /api/track`** from the sender over WiFi on a timer (continuous “live” updates while patrolling), **or**
+2. **Any emergency alert** that Flask stores (`POST /api/emergency` or LoRa → receiver → poll): the same coordinates are written to `device_tracks`, so you get a green dot at the **alert location** even when the sender never calls `/api/track`.
+
+**Note:** LoRa carries alerts only; it does **not** push periodic GPS to the server. For a moving green dot without new alerts, enable WiFi tracking (`TRACKING_INTERVAL_SEC` + `FLASK_URL`) on the sender.
+
+**Checklist if you see no green dot:**
+
+1. **Sender `config.py`:** Set `FLASK_URL` to your PC’s Flask address (same as WiFi fallback), e.g. `http://192.168.1.100:5000/api/emergency`. Set `TRACKING_INTERVAL_SEC` to e.g. `15` (not `0`).
+2. **Optional:** Set `TRACK_URL = "http://YOUR_PC_IP:5000/api/track"` explicitly if the auto-derived URL is wrong.
+3. **GPS fix:** Tracking is skipped while latitude/longitude are `0,0`. Use the module outdoors or near a window until the GPS has a fix. In Thonny you should see **`Track OK -> ...`** when pings succeed.
+4. **Same WiFi:** Sender ESP32 and the PC running Flask must be on the **same LAN** (e.g. both `192.168.1.x`).
+5. **Flask reachable from LAN:** Run with host `0.0.0.0`, e.g. `python app.py` (already uses `0.0.0.0`) or `flask run --host=0.0.0.0`. On Windows, allow **inbound TCP on port 5000** in the firewall for your private network.
+6. **Restart Flask** after updating code so the `device_tracks` table and API changes are loaded.
+
+Red pins = **emergency alerts**; green = **live position** (last ping within ~15 minutes on the map).

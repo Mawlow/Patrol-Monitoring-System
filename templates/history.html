@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}Alert History — Patrol Monitoring System{% endblock %}
+{% block header_extra %}
+<a href="{{ url_for('dashboard') }}" class="text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-slate-100 transition-colors flex items-center gap-1">
+    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-4 0h4"/></svg>
+    Dashboard
+</a>
+<a href="{{ url_for('history') }}" class="text-sm font-medium text-amber-600 dark:text-amber-400 hover:text-amber-700 dark:hover:text-amber-300 transition-colors flex items-center gap-1">
+    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+    History
+</a>
+<a href="{{ url_for('settings') }}" class="text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-slate-100 transition-colors flex items-center gap-1">
+    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+    Settings
+</a>
+<a href="{{ url_for('logout') }}" class="text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-slate-100 transition-colors flex items-center gap-1">
+    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h5a2 2 0 012 2v1"/></svg>
+    Log out
+</a>
+{% endblock %}
+{% block content %}
+<div class="px-4 sm:px-6 lg:px-8 py-6 space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <h2 class="text-xl font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+            <svg class="w-6 h-6 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            Alert History
+        </h2>
+        <div class="flex items-center gap-3 text-sm">
+            <span id="history-count" class="text-slate-500 dark:text-slate-400"></span>
+            <button type="button" id="refresh-btn" class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors text-sm font-medium flex items-center gap-1">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                Refresh
+            </button>
+        </div>
+    </div>
+
+    <div class="rounded-xl bg-white dark:bg-slate-800 shadow-lg shadow-slate-200/50 dark:shadow-slate-900/50 border border-slate-200 dark:border-slate-700 overflow-hidden transition-colors">
+        <div class="overflow-x-auto">
+            <table class="w-full text-sm text-left">
+                <thead class="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">
+                    <tr>
+                        <th class="px-4 py-3 font-semibold text-slate-600 dark:text-slate-300">Status</th>
+                        <th class="px-4 py-3 font-semibold text-slate-600 dark:text-slate-300">Device</th>
+                        <th class="px-4 py-3 font-semibold text-slate-600 dark:text-slate-300">Coordinates</th>
+                        <th class="px-4 py-3 font-semibold text-slate-600 dark:text-slate-300">Type</th>
+                        <th class="px-4 py-3 font-semibold text-slate-600 dark:text-slate-300">Created</th>
+                        <th class="px-4 py-3 font-semibold text-slate-600 dark:text-slate-300">Acknowledged</th>
+                        <th class="px-4 py-3 font-semibold text-slate-600 dark:text-slate-300">Actions</th>
+                    </tr>
+                </thead>
+                <tbody id="history-body" class="divide-y divide-slate-200 dark:divide-slate-700">
+                    <tr><td colspan="7" class="px-4 py-6 text-center text-slate-500 dark:text-slate-400">Loading...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+<script>
+(function () {
+    function esc(t) { var d = document.createElement("div"); d.textContent = t; return d.innerHTML; }
+    function fmt(iso) {
+        if (!iso) return "—";
+        return new Date(iso).toLocaleString(undefined, { dateStyle: "short", timeStyle: "medium" });
+    }
+    function mapsUrl(lat, lon) { return "https://www.google.com/maps?q=" + encodeURIComponent(lat + "," + lon); }
+
+    function load() {
+        fetch("/api/history?limit=200", { credentials: "same-origin" })
+            .then(function (r) {
+                if (!r.ok) { window.location.href = "/login"; return; }
+                return r.json();
+            })
+            .then(function (data) {
+                if (!data) return;
+                var alerts = data.alerts || [];
+                var countEl = document.getElementById("history-count");
+                if (countEl) countEl.textContent = alerts.length + " alert(s)";
+                var body = document.getElementById("history-body");
+                if (!body) return;
+                if (!alerts.length) {
+                    body.innerHTML = '<tr><td colspan="7" class="px-4 py-6 text-center text-slate-500 dark:text-slate-400">No alerts recorded yet.</td></tr>';
+                    return;
+                }
+                body.innerHTML = alerts.map(function (a) {
+                    var acked = !!a.acknowledged_at;
+                    var statusDot = acked
+                        ? '<span class="inline-block w-2.5 h-2.5 rounded-full bg-slate-400" title="Acknowledged"></span>'
+                        : '<span class="inline-block w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-red-200 dark:ring-red-800" title="Active"></span>';
+                    var statusText = acked
+                        ? '<span class="text-slate-500 dark:text-slate-400 text-xs">Acknowledged</span>'
+                        : '<span class="text-red-600 dark:text-red-400 text-xs font-semibold">Active</span>';
+                    var coords = (a.latitude != null ? a.latitude.toFixed(5) : "?") + ", " + (a.longitude != null ? a.longitude.toFixed(5) : "?");
+                    var url = mapsUrl(a.latitude, a.longitude);
+                    return '<tr class="hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">' +
+                        '<td class="px-4 py-3"><div class="flex items-center gap-2">' + statusDot + statusText + '</div></td>' +
+                        '<td class="px-4 py-3 font-medium text-slate-800 dark:text-slate-100">' + esc(a.device_id) + '</td>' +
+                        '<td class="px-4 py-3 text-slate-600 dark:text-slate-300 tabular-nums">' + esc(coords) + '</td>' +
+                        '<td class="px-4 py-3 text-slate-600 dark:text-slate-300">' + esc(a.alert_type || "—") + '</td>' +
+                        '<td class="px-4 py-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">' + esc(fmt(a.created_at)) + '</td>' +
+                        '<td class="px-4 py-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">' + esc(fmt(a.acknowledged_at)) + '</td>' +
+                        '<td class="px-4 py-3"><a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-600 text-white text-xs font-medium transition-colors">' +
+                        '<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a2 2 0 01-2.828 0l-4.243-4.243a8 8 0 1111.314 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/></svg>' +
+                        'Map</a></td></tr>';
+                }).join("");
+            })
+            .catch(function () {
+                var body = document.getElementById("history-body");
+                if (body) body.innerHTML = '<tr><td colspan="7" class="px-4 py-6 text-center text-red-500">Failed to load history.</td></tr>';
+            });
+    }
+    document.getElementById("refresh-btn").addEventListener("click", load);
+    load();
+})();
+</script>
+{% endblock %}

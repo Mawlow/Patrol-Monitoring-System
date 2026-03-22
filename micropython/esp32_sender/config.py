@@ -7,6 +7,11 @@ LORA_SYNC_WORD = 0x12
 LORA_SS_PIN = 5
 LORA_RST_PIN = 14
 LORA_DIO0_PIN = 4   # LoRa DIO0 (GPIO 2 reserved for built-in LED)
+# Longer range: higher SF = more range/slower. TX power in dBm (check local limits; 14 or 17 typical).
+LORA_SF = 10           # Spreading factor 7–12 (10 = good balance, 12 = max range)
+LORA_BW_KHZ = 125      # Bandwidth kHz (125 = standard long range)
+LORA_CODING_RATE = 8   # 5,6,7,8 for 4/5–4/8 (8 = more robust)
+LORA_TX_POWER_DBM = 17 # TX power dBm (2–17; use 14 if 17 not allowed in your region)
 
 # Device (set per unit; used in every alert from this board)
 DEVICE_ID = "patrol_01"
@@ -23,6 +28,18 @@ BUTTON_PIN = 15   # Do not use GPIO 0 (boot button); use a free GPIO e.g. 15
 LED_PIN = 2
 LED_ACTIVE_LOW = True   # True for built-in (GPIO 2); False for external LED
 BUZZER_PIN = None   # Set to GPIO number (e.g. 13) for buzzer, else None
+
+# WiFi: used for alert fallback and live GPS tracking.
+WIFI_SSID = "ZTE_2.4G_2hDpYx"
+WIFI_PASS = "dniZYDVK"
+FLASK_URL = "http://192.168.1.100:5000/api/emergency"  # Change IP to your Flask server's LAN IP, or None to disable
+
+# Optional: full URL for live tracking (same host/port as Flask). If None, derived from FLASK_URL -> .../api/track
+TRACK_URL = None  # e.g. "http://192.168.1.100:5000/api/track"
+
+# Live tracking: sender sends GPS position to Flask every N seconds over WiFi.
+# The patroller's green dot moves on the dashboard map in real time.
+TRACKING_INTERVAL_SEC = 15  # How often to send GPS ping (seconds). Set to 0 or None to disable.
 
 # SIM800L SMS (optional): set admin phone to enable SMS alert
 ADMIN_PHONE = None  # e.g. "+639171234567" or None to disable

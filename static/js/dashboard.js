@@ -8,7 +8,10 @@
     const DEFAULT_ZOOM = 13;
     let map = null;
     let markersLayer = null;
+    let trackingLayer = null;
     let alertsPieChart = null;
+    /** Latest patroller positions from API (for "Center on device" button). */
+    var latestTracks = [];
 
     function createMarkerIcon() {
         var color = "#ef4444";
@@ -16,9 +19,15 @@
         return L.divIcon({ html: html, className: "patrol-marker", iconSize: [18, 18], iconAnchor: [9, 9] });
     }
 
+    function createTrackingIcon() {
+        var html = '<div style="width:16px;height:16px;border-radius:50%;background:#22c55e;border:2px solid #fff;box-shadow:0 0 0 3px rgba(34,197,94,0.35),0 1px 3px rgba(0,0,0,0.3);"></div>';
+        return L.divIcon({ html: html, className: "patrol-marker", iconSize: [16, 16], iconAnchor: [8, 8] });
+    }
+
     function initMap() {
         map = L.map("map").setView(DEFAULT_CENTER, DEFAULT_ZOOM);
         L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>', maxZoom: 19 }).addTo(map);
+        trackingLayer = L.layerGroup().addTo(map);
         markersLayer = L.layerGroup().addTo(map);
     }
 
@@ -63,11 +72,7 @@
             marker.bindPopup(popup);
             markersLayer.addLayer(marker);
         });
-        // When we have alerts from hardware, fit map to markers; otherwise keep default view
-        if (alerts && alerts.length > 0) {
-            var group = new L.featureGroup(markersLayer.getLayers());
-            if (group.getBounds().isValid()) map.fitBounds(group.getBounds(), { maxZoom: 16, padding: [20, 20] });
-        }
+        // Map bounds: see fitMapBounds() after tracking layer updates too
         markersLayer.eachLayer(function (layer) {
             if (layer.getPopup()) {
                 layer.on("popupopen", function () {
@@ -170,7 +175,7 @@
     }
 
     function fetchAlerts() {
-        fetch("/api/alerts?limit=100&recent_seconds=" + RECENT_SECONDS, { credentials: "same-origin" })
+        fetch("/api/alerts?limit=100&recent_seconds=" + RECENT_SECONDS + "&track_stale_seconds=900", { credentials: "same-origin" })
             .then(function (res) {
                 var ct = (res.headers.get("content-type") || "").toLowerCase();
                 if (!res.ok || !ct.includes("application/json")) { window.location.href = "/login"; return; }
@@ -192,12 +197,103 @@
                 updateStats(data);
                 renderAlertsList(alerts, data.recent_device_ids || []);
                 updateMap(alerts, data.recent_device_ids || []);
+                updateTrackingMarkers(data.tracks || []);
+                // Auto-fit only for emergency alerts — patroller map pan is manual (Center on device)
+                fitMapBoundsAlertsOnly(alerts);
             })
             .catch(function (err) {
                 console.error("Failed to fetch alerts:", err);
                 var listEl = document.getElementById("alerts-list");
                 if (listEl) listEl.innerHTML = "<p class=\"p-4 text-red-500 text-sm\">Failed to load alerts.</p>";
             });
+    }
+
+    function fitMapBoundsAlertsOnly(alerts) {
+        if (!map) return;
+        var pts = [];
+        (alerts || []).forEach(function (a) {
+            var la = Number(a.latitude), lo = Number(a.longitude);
+            if (isFinite(la) && isFinite(lo)) pts.push([la, lo]);
+        });
+        if (pts.length === 0) return;
+        var b = L.latLngBounds(pts);
+        if (b.isValid()) map.fitBounds(b, { maxZoom: 16, padding: [24, 24] });
+    }
+
+    function updateCenterDeviceButtonState() {
+        var btn = document.getElementById("center-device-btn");
+        if (!btn) return;
+        var has = (latestTracks || []).some(function (t) {
+            return isFinite(Number(t.latitude)) && isFinite(Number(t.longitude));
+        });
+        // Keep clickable even without tracks so users get the alert instead of a dead control.
+        btn.disabled = false;
+        btn.setAttribute("aria-disabled", has ? "false" : "true");
+        btn.classList.toggle("opacity-50", !has);
+        btn.classList.toggle("hover:bg-emerald-700", has);
+        btn.title = has
+            ? "Pan the map to the patroller’s last reported GPS position (WiFi tracking)"
+            : "No live patroller position yet. The device must send GPS over WiFi (tracking). Click to see this message.";
+    }
+
+    function centerMapOnDevice() {
+        if (!map) return;
+        var pts = [];
+        (latestTracks || []).forEach(function (t) {
+            var la = Number(t.latitude), lo = Number(t.longitude);
+            if (isFinite(la) && isFinite(lo)) pts.push([la, lo]);
+        });
+        if (pts.length === 0) {
+            alert("No live patroller position yet. The device must send GPS over WiFi (tracking). Check sender config and GPS fix.");
+            return;
+        }
+        if (pts.length === 1) {
+            map.setView(pts[0], 16, { animate: true });
+        } else {
+            var b = L.latLngBounds(pts);
+            if (b.isValid()) map.fitBounds(b, { maxZoom: 16, padding: [40, 40], animate: true });
+        }
+    }
+
+    function updateTrackingMarkers(tracks) {
+        latestTracks = tracks || [];
+        updateCenterDeviceButtonState();
+        if (!trackingLayer || !map) return;
+        trackingLayer.clearLayers();
+        (latestTracks).forEach(function (t) {
+            var la = Number(t.latitude);
+            var lo = Number(t.longitude);
+            if (!isFinite(la) || !isFinite(lo)) return;
+            var lastSeen = formatTime(t.last_seen);
+            var gUrl = googleMapsUrl(la, lo);
+            var popup = '<div class="space-y-1">' +
+                '<div class="flex items-center gap-2"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#22c55e;"></span><span class="font-semibold text-slate-800 dark:text-slate-100">' + escapeHtml(t.device_id) + '</span></div>' +
+                '<p class="text-xs text-slate-500 dark:text-slate-400">Patroller live position</p>' +
+                '<p class="text-sm text-slate-600 dark:text-slate-400">' + la.toFixed(5) + ', ' + lo.toFixed(5) + '</p>' +
+                '<p class="text-sm text-slate-600 dark:text-slate-400">Last seen: ' + escapeHtml(lastSeen) + '</p>' +
+                '<a href="' + escapeHtml(gUrl) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-600 text-white text-xs font-medium transition-colors mt-1">Google Maps</a>' +
+                '</div>';
+            var marker = L.marker([la, lo], { icon: createTrackingIcon(), zIndexOffset: -100 });
+            marker.bindPopup(L.popup({ maxWidth: 280 }).setContent(popup));
+            trackingLayer.addLayer(marker);
+        });
+    }
+
+    function fetchTracks() {
+        fetch("/api/tracks?stale_seconds=900", { credentials: "same-origin" })
+            .then(function (res) {
+                if (!res.ok) {
+                    if (res.status === 401) console.warn("Tracks: not logged in");
+                    return null;
+                }
+                return res.json();
+            })
+            .then(function (data) {
+                if (data) {
+                    updateTrackingMarkers(data.tracks || []);
+                }
+            })
+            .catch(function (e) { console.warn("Tracks fetch failed", e); });
     }
 
     function updateReceiverStatus(data) {
@@ -233,12 +329,16 @@
 
     function init() {
         if (document.getElementById("map")) initMap();
+        var centerDevBtn = document.getElementById("center-device-btn");
+        if (centerDevBtn) centerDevBtn.addEventListener("click", centerMapOnDevice);
         var clearBtn = document.getElementById("clear-all-alerts-btn");
         if (clearBtn) clearBtn.addEventListener("click", clearAllAlerts);
         fetchAlerts();
         fetchReceiverStatus();
+        fetchTracks();
         setInterval(fetchAlerts, POLL_INTERVAL_MS);
         setInterval(fetchReceiverStatus, POLL_INTERVAL_MS);
+        setInterval(fetchTracks, POLL_INTERVAL_MS);
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
     else init();

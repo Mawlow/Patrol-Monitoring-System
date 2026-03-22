@@ -10,13 +10,17 @@ REG_OPMODE = 0x01
 REG_FRF_MSB = 0x06
 REG_FRF_MID = 0x07
 REG_FRF_LSB = 0x08
-REG_SYNC_WORD = 0x39
+REG_PA_CONFIG = 0x09
 REG_FIFO_TX_BASE = 0x0E
 REG_FIFO_ADDR_PTR = 0x0D
 REG_FIFO_RX_CURR = 0x10
 REG_IRQ_FLAGS = 0x12
 REG_RX_NB_BYTES = 0x13
 REG_PAYLOAD_LENGTH = 0x22
+REG_MODEM_CONFIG1 = 0x1D
+REG_MODEM_CONFIG2 = 0x1E
+REG_MODEM_CONFIG3 = 0x26
+REG_SYNC_WORD = 0x39
 
 MODE_LORA = 0x80
 MODE_TX = 0x83
@@ -70,6 +74,18 @@ class SX127x:
         self._write(REG_FRF_MSB, (r >> 16) & 0xFF)
         self._write(REG_FRF_MID, (r >> 8) & 0xFF)
         self._write(REG_FRF_LSB, r & 0xFF)
+        return True
+
+    def set_modem_config(self, sf=10, bw_khz=125, coding_rate=8):
+        """Set spreading factor, bandwidth, coding rate. Must match sender for RX to decode."""
+        self._write(REG_OPMODE, MODE_STDBY)
+        time.sleep_ms(2)
+        bw_val = 7 if bw_khz == 125 else (9 if bw_khz == 250 else 7)
+        cr_val = min(max(coding_rate, 5), 8) - 4
+        self._write(REG_MODEM_CONFIG1, (bw_val << 4) | (cr_val << 1))
+        sf_val = min(max(sf, 6), 12)
+        self._write(REG_MODEM_CONFIG2, (sf_val << 4) | 0x04)
+        self._write(REG_MODEM_CONFIG3, 0x0C if sf_val >= 11 else 0x04)
         return True
 
     def set_sync_word(self, sw):

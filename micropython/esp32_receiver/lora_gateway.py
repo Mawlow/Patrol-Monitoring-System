@@ -32,6 +32,11 @@ lora = lora_sx127x.SX127x(
 )
 lora.begin()
 lora.set_sync_word(config.LORA_SYNC_WORD)
+lora.set_modem_config(
+    sf=getattr(config, "LORA_SF", 10),
+    bw_khz=getattr(config, "LORA_BW_KHZ", 125),
+    coding_rate=getattr(config, "LORA_CODING_RATE", 8),
+)
 lora.begin_receive()
 
 

@@ -41,6 +41,8 @@ def test_lora():
         )
         lora.begin()
         lora.set_sync_word(config.LORA_SYNC_WORD)
+        lora.set_modem_config(sf=getattr(config, "LORA_SF", 10), bw_khz=getattr(config, "LORA_BW_KHZ", 125), coding_rate=getattr(config, "LORA_CODING_RATE", 8))
+        lora.set_tx_power(getattr(config, "LORA_TX_POWER_DBM", 17))
         ok("LoRa init (NSS=%s RST=%s DIO0=%s)" % (config.LORA_SS_PIN, config.LORA_RST_PIN, config.LORA_DIO0_PIN))
     except Exception as e:
         fail("LoRa: %s" % e)

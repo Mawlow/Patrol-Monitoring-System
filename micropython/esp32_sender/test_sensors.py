@@ -97,6 +97,13 @@ def main():
         )
         lora.begin()
         lora.set_sync_word(getattr(config, "LORA_SYNC_WORD", 0x12) if config else 0x12)
+        if config:
+            lora.set_modem_config(
+                sf=getattr(config, "LORA_SF", 10),
+                bw_khz=getattr(config, "LORA_BW_KHZ", 125),
+                coding_rate=getattr(config, "LORA_CODING_RATE", 8),
+            )
+            lora.set_tx_power(getattr(config, "LORA_TX_POWER_DBM", 17))
         print("LoRa    | OK (NSS=%d RST=%d DIO0=%d)" % (LORA_SS, LORA_RST, LORA_DIO0))
     except Exception as e:
         print("LoRa    | init failed:", e)
@@ -219,13 +226,54 @@ def main():
                     print(">>> EMERGENCY TRIGGERED! <<<")
                     print("    Button held %d ms" % hold_ms)
                     print("    GPS: Lat=%.6f  Lon=%.6f" % (lat, lon))
-                    # Send alert to receiver over LoRa (same format as main patrol_device.py)
+                    # Send alert: LoRa first, WiFi fallback if LoRa fails
+                    payload = "%s,%.6f,%.6f,%s" % (DEVICE_ID, lat, lon, ALERT_TYPE)
+                    lora_ok = False
                     if lora is not None:
-                        payload = "%s,%.6f,%.6f,%s" % (DEVICE_ID, lat, lon, ALERT_TYPE)
-                        if lora.send(payload):
+                        lora_ok = lora.send(payload)
+                        if lora_ok:
                             print("    LoRa sent to receiver: %s" % payload)
                         else:
                             print("    LoRa send failed")
+                    if not lora_ok:
+                        flask_url = getattr(config, "FLASK_URL", None) if config else None
+                        if flask_url:
+                            print("    Trying WiFi fallback...")
+                            try:
+                                import network, socket as _sock
+                                _wlan = network.WLAN(network.STA_IF)
+                                _wlan.active(True)
+                                _ssid = getattr(config, "WIFI_SSID", "") if config else ""
+                                _pwd = getattr(config, "WIFI_PASS", "") if config else ""
+                                if not _wlan.isconnected() and _ssid:
+                                    _wlan.connect(_ssid, _pwd)
+                                    for _ in range(32):
+                                        if _wlan.isconnected():
+                                            break
+                                        time.sleep_ms(250)
+                                if _wlan.isconnected():
+                                    _body = '{"device_id":"%s","latitude":%.6f,"longitude":%.6f,"alert_type":"%s"}' % (DEVICE_ID, lat, lon, ALERT_TYPE)
+                                    _rest = flask_url[7:] if flask_url.startswith("http://") else flask_url
+                                    _sl = _rest.find("/")
+                                    _path = _rest[_sl:] if _sl >= 0 else "/"
+                                    _host = _rest[:_sl] if _sl >= 0 else _rest
+                                    _port = 80
+                                    if ":" in _host:
+                                        _hp = _host.split(":")
+                                        _host = _hp[0]
+                                        _port = int(_hp[1])
+                                    _s = _sock.socket()
+                                    _s.settimeout(8)
+                                    _s.connect((_host, _port))
+                                    _req = "POST %s HTTP/1.0\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (_path, _host, len(_body), _body)
+                                    _s.send(_req.encode())
+                                    _resp = _s.recv(256)
+                                    _s.close()
+                                    print("    WiFi fallback sent to Flask")
+                                else:
+                                    print("    WiFi connect failed")
+                            except Exception as _e:
+                                print("    WiFi fallback error:", _e)
                     # LED: re-create pin and blink (tries both polarities)
                     _led_blink(LED_PIN, led_active_low)
                     if buzzer is not None:

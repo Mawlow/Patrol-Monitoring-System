@@ -14,6 +14,9 @@ from models import (
     get_alert_count,
     get_acknowledged_count,
     get_recent_device_ids,
+    get_alert_history,
+    upsert_device_track,
+    get_device_tracks,
     get_user_count,
     create_user,
     get_user_by_username,
@@ -54,6 +57,20 @@ _receiver_seen_max = 200
 _receiver_last_ok = None
 
 
+def _update_live_track_from_position(device_id: str, latitude: float, longitude: float) -> None:
+    """Refresh device_tracks from any ingest that includes GPS (not only POST /api/track).
+
+    Emergency alerts from LoRa → receiver → Flask never hit /api/track on the sender, so without
+    this the green "live" marker would stay empty even when red alert pins exist.
+    """
+    if not device_id or (latitude == 0.0 and longitude == 0.0):
+        return
+    try:
+        upsert_device_track(str(device_id), float(latitude), float(longitude))
+    except Exception as e:
+        print("device_tracks update failed: %s" % e)
+
+
 def _poll_receiver():
     """Background thread: poll ESP32 receiver IP for alerts and insert into DB. Uses dashboard settings."""
     try:
@@ -85,11 +102,14 @@ def _poll_receiver():
                 except (TypeError, ValueError):
                     continue
                 alert_type = str(a.get("alert_type", "patrol_emergency"))
-                key = (device_id, round(lat, 5), round(lon, 5))
+                # Match insert_alert / has_recent_alert_at rounding (4 decimals)
+                key = (device_id, round(lat, 4), round(lon, 4))
                 if key in _receiver_seen:
                     continue
                 with app.app_context():
                     insert_alert(device_id, lat, lon, alert_type)
+                    _update_live_track_from_position(device_id, lat, lon)
+                # Remember key even if DB skipped duplicate (insert returned None)
                 _receiver_seen.add(key)
                 if len(_receiver_seen) > _receiver_seen_max:
                     _receiver_seen = set(list(_receiver_seen)[-_receiver_seen_max // 2 :])
@@ -173,6 +193,26 @@ def dashboard():
     return render_template("dashboard.html", username=session.get("username"))
 
 
+@app.route("/history")
+@login_required
+def history():
+    return render_template("history.html", username=session.get("username"))
+
+
+@app.route("/api/history", methods=["GET"])
+@login_required
+def api_history():
+    limit = request.args.get("limit", 200, type=int)
+    limit = min(max(limit, 1), 1000)
+    alerts = get_alert_history(limit=limit)
+    for a in alerts:
+        if a.get("created_at") is not None:
+            a["created_at"] = _created_at_to_iso_utc(a["created_at"])
+        if a.get("acknowledged_at") is not None:
+            a["acknowledged_at"] = _created_at_to_iso_utc(a["acknowledged_at"])
+    return jsonify({"alerts": alerts})
+
+
 @app.route("/settings", methods=["GET", "POST"])
 @login_required
 def settings():
@@ -195,6 +235,46 @@ def settings():
     )
 
 
+@app.route("/api/track", methods=["POST"])
+def api_track():
+    """Receive a GPS position ping from a patrol device (no auth — called by ESP32 over WiFi)."""
+    data = request.get_json(force=True, silent=True)
+    if data is None and request.data:
+        import json
+        try:
+            data = json.loads(request.data.decode("utf-8"))
+        except Exception:
+            data = None
+    if not data:
+        return jsonify({"error": "Invalid or empty JSON"}), 400
+    device_id = data.get("device_id")
+    latitude = data.get("latitude")
+    longitude = data.get("longitude")
+    if device_id is None or latitude is None or longitude is None:
+        return jsonify({"error": "Missing device_id, latitude, or longitude"}), 400
+    try:
+        latitude = float(latitude)
+        longitude = float(longitude)
+    except (TypeError, ValueError):
+        return jsonify({"error": "latitude and longitude must be numbers"}), 400
+    upsert_device_track(str(device_id), latitude, longitude)
+    print("Track ping: %s at %.5f, %.5f" % (device_id, latitude, longitude))
+    return jsonify({"success": True}), 200
+
+
+@app.route("/api/tracks", methods=["GET"])
+@login_required
+def api_tracks():
+    """Return current positions of all recently-seen patrol devices."""
+    stale = request.args.get("stale_seconds", 900, type=int)
+    stale = min(max(stale, 60), 86400)
+    tracks = get_device_tracks(stale_seconds=stale)
+    for t in tracks:
+        if t.get("last_seen"):
+            t["last_seen"] = _created_at_to_iso_utc(t["last_seen"])
+    return jsonify({"tracks": tracks})
+
+
 @app.route("/api/emergency", methods=["POST"])
 def api_emergency():
     if not request.is_json:
@@ -215,6 +295,8 @@ def api_emergency():
         return jsonify({"error": "latitude and longitude must be numbers"}), 400
     try:
         alert_id = insert_alert(str(device_id), latitude, longitude, str(alert_type))
+        # WiFi emergency: also refresh last known position for the map (same as LoRa path).
+        _update_live_track_from_position(str(device_id), latitude, longitude)
         return jsonify({"success": True, "alert_id": alert_id, "message": "Emergency alert recorded"}), 201
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -304,11 +386,18 @@ def api_alerts():
     alerts = get_all_alerts(limit=limit)
     recent_seconds = request.args.get("recent_seconds", 300, type=int)
     recent_device_ids = get_recent_device_ids(seconds=recent_seconds)
+    track_stale = request.args.get("track_stale_seconds", 900, type=int)
+    track_stale = min(max(track_stale, 60), 86400)
+    tracks = get_device_tracks(stale_seconds=track_stale)
     for a in alerts:
         if a.get("created_at") is not None:
             a["created_at"] = _created_at_to_iso_utc(a["created_at"])
+    for t in tracks:
+        if t.get("last_seen") is not None:
+            t["last_seen"] = _created_at_to_iso_utc(t["last_seen"])
     return jsonify({
         "alerts": alerts,
+        "tracks": tracks,
         "total_count": get_alert_count(),
         "acknowledged_count": get_acknowledged_count(),
         "recent_device_ids": recent_device_ids,

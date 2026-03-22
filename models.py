@@ -1,7 +1,8 @@
 """Database models for Patrol Monitoring System."""
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 DATABASE = "database.db"
 
@@ -50,23 +51,52 @@ def init_db():
                 value TEXT NOT NULL
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS device_tracks (
+                device_id TEXT PRIMARY KEY,
+                latitude REAL NOT NULL,
+                longitude REAL NOT NULL,
+                last_seen TIMESTAMP NOT NULL
+            )
+        """)
 
 
-def has_recent_alert_at(device_id: str, latitude: float, longitude: float, within_seconds: int = 600) -> bool:
-    """True if an unacknowledged alert exists for this device at the same location (rounded to 4 decimals) within the last within_seconds."""
+def _parse_utc_ts(s: str) -> Optional[datetime]:
+    """Parse timestamps stored as UTC 'YYYY-MM-DD HH:MM:SS' (or ISO with T/Z)."""
+    if not s:
+        return None
+    s = str(s).strip()
+    try:
+        if "T" in s:
+            s = s.replace("Z", "+00:00")
+            return datetime.fromisoformat(s)
+        return datetime.strptime(s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def has_recent_alert_at(device_id: str, latitude: float, longitude: float, within_seconds: int = 1800) -> bool:
+    """True if an unacknowledged alert exists for this device at the same location (4 decimals) within within_seconds (UTC, compared in Python).
+
+    SQLite datetime('now') vs stored UTC broke this check on many PCs, so every Flask poll inserted duplicate rows.
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=within_seconds)
+    rlat, rlon = round(latitude, 4), round(longitude, 4)
     with get_db() as conn:
-        rlat, rlon = round(latitude, 4), round(longitude, 4)
-        row = conn.execute(
+        rows = conn.execute(
             """
-            SELECT 1 FROM alerts
+            SELECT latitude, longitude, created_at FROM alerts
             WHERE device_id = ? AND acknowledged_at IS NULL
-              AND datetime(created_at) >= datetime('now', ?)
-              AND round(latitude, 4) = ? AND round(longitude, 4) = ?
-            LIMIT 1
             """,
-            (device_id, f"-{within_seconds} seconds", rlat, rlon),
-        ).fetchone()
-        return row is not None
+            (device_id,),
+        ).fetchall()
+    for row in rows:
+        ts = _parse_utc_ts(row["created_at"])
+        if ts is None or ts < cutoff:
+            continue
+        if round(row["latitude"], 4) == rlat and round(row["longitude"], 4) == rlon:
+            return True
+    return False
 
 
 def _utc_now_iso() -> str:
@@ -103,17 +133,23 @@ def get_all_alerts(limit: int = 100):
 
 
 def get_recent_device_ids(seconds: int = 300):
-    """Get device_ids that reported in the last N seconds (unacknowledged only)."""
+    """Get device_ids that reported in the last N seconds (unacknowledged only). Uses UTC in Python (same fix as has_recent_alert_at)."""
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=seconds)
     with get_db() as conn:
         rows = conn.execute(
-            """
-            SELECT DISTINCT device_id FROM alerts
-            WHERE acknowledged_at IS NULL AND datetime(created_at) >= datetime('now', ?)
-            ORDER BY created_at DESC
-            """,
-            (f"-{seconds} seconds",),
+            "SELECT device_id, created_at FROM alerts WHERE acknowledged_at IS NULL ORDER BY created_at DESC",
         ).fetchall()
-        return [row["device_id"] for row in rows]
+    seen = set()
+    out = []
+    for row in rows:
+        ts = _parse_utc_ts(row["created_at"])
+        if ts is None or ts < cutoff:
+            continue
+        did = row["device_id"]
+        if did not in seen:
+            seen.add(did)
+            out.append(did)
+    return out
 
 
 def get_alert_count():
@@ -138,6 +174,17 @@ def set_alert_acknowledged(alert_id: int) -> bool:
             (alert_id,),
         )
         return cursor.rowcount > 0
+
+
+def get_alert_history(limit: int = 200):
+    """Fetch ALL alerts (active + acknowledged), most recent first."""
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id, device_id, latitude, longitude, alert_type, created_at, acknowledged_at "
+            "FROM alerts ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
 
 def clear_all_alerts() -> int:
@@ -172,6 +219,31 @@ def get_user_by_username(username: str):
             (username,),
         ).fetchone()
         return dict(row) if row else None
+
+
+def upsert_device_track(device_id: str, latitude: float, longitude: float):
+    """Insert or update the live position of a patrol device."""
+    now = _utc_now_iso()
+    with get_db() as conn:
+        conn.execute(
+            "REPLACE INTO device_tracks (device_id, latitude, longitude, last_seen) VALUES (?, ?, ?, ?)",
+            (device_id, latitude, longitude, now),
+        )
+
+
+def get_device_tracks(stale_seconds: int = 900):
+    """Get all device positions seen within the last stale_seconds (UTC, compared in Python)."""
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_seconds)
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT device_id, latitude, longitude, last_seen FROM device_tracks ORDER BY last_seen DESC"
+        ).fetchall()
+    out = []
+    for row in rows:
+        ts = _parse_utc_ts(row["last_seen"])
+        if ts is not None and ts >= cutoff:
+            out.append(dict(row))
+    return out
 
 
 def get_setting(key: str, default: str = "") -> str:
