@@ -1,5 +1,10 @@
 (function () {
     const POLL_INTERVAL_MS = 3000;
+    /** Poll device positions more often so the map follows movement smoothly (requires sender WiFi tracking). */
+    const TRACK_POLL_INTERVAL_MS = 1200;
+    const TRAIL_VERTEX_MIN_M = 6;
+    const TRAIL_MAX_POINTS = 120;
+    const MOVE_DETECT_MIN_M = 3;
     const RECENT_SECONDS = 300;
     var previousAlertIds = new Set();
     var toastTimeoutIds = [];
@@ -9,9 +14,16 @@
     let map = null;
     let markersLayer = null;
     let trackingLayer = null;
+    /** Respondent base marker + polylines to emergencies (driving route when OSRM succeeds). */
+    let respondentRoutesLayer = null;
+    var routeRequestGeneration = 0;
     let alertsPieChart = null;
     /** Latest patroller positions from API (for "Center on device" button). */
     var latestTracks = [];
+    /** device_id -> [{ la, lo }, ...] for green trail (browser session). */
+    var trailsByDevice = {};
+    /** device_id -> last poll position for motion detection between dashboard polls. */
+    var trackPollPrev = {};
 
     function createMarkerIcon() {
         var color = "#ef4444";
@@ -19,15 +31,32 @@
         return L.divIcon({ html: html, className: "patrol-marker", iconSize: [18, 18], iconAnchor: [9, 9] });
     }
 
-    function createTrackingIcon() {
-        var html = '<div style="width:16px;height:16px;border-radius:50%;background:#22c55e;border:2px solid #fff;box-shadow:0 0 0 3px rgba(34,197,94,0.35),0 1px 3px rgba(0,0,0,0.3);"></div>';
+    function haversineM(lat1, lon1, lat2, lon2) {
+        var R = 6371000;
+        var r1 = lat1 * 0.017453292519943295;
+        var r2 = lat2 * 0.017453292519943295;
+        var d1 = (lat2 - lat1) * 0.017453292519943295;
+        var d2 = (lon2 - lon1) * 0.017453292519943295;
+        var s = Math.sin(d1 / 2) * Math.sin(d1 / 2) + Math.cos(r1) * Math.cos(r2) * Math.sin(d2 / 2) * Math.sin(d2 / 2);
+        return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+    }
+
+    function createTrackingIcon(isMoving) {
+        var pulseClass = isMoving ? " patrol-track-marker-moving" : "";
+        var html = '<div class="patrol-track-dot' + pulseClass + '" style="width:16px;height:16px;border-radius:50%;background:#22c55e;border:2px solid #fff;box-shadow:0 0 0 3px rgba(34,197,94,0.35),0 1px 3px rgba(0,0,0,0.3);"></div>';
         return L.divIcon({ html: html, className: "patrol-marker", iconSize: [16, 16], iconAnchor: [8, 8] });
+    }
+
+    function createRespondentIcon() {
+        var html = '<div style="width:20px;height:20px;border-radius:50%;background:#ea580c;border:2px solid #fff;box-shadow:0 0 0 3px rgba(234,88,12,0.4),0 1px 3px rgba(0,0,0,0.3);"></div>';
+        return L.divIcon({ html: html, className: "patrol-marker", iconSize: [20, 20], iconAnchor: [10, 10] });
     }
 
     function initMap() {
         map = L.map("map").setView(DEFAULT_CENTER, DEFAULT_ZOOM);
         L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>', maxZoom: 19 }).addTo(map);
         trackingLayer = L.layerGroup().addTo(map);
+        respondentRoutesLayer = L.layerGroup().addTo(map);
         markersLayer = L.layerGroup().addTo(map);
     }
 
@@ -46,20 +75,73 @@
         return div.innerHTML;
     }
 
-    function createPopupContent(alert) {
+    function createPopupContent(alert, respondent) {
         var time = formatTime(alert.created_at);
         var gUrl = googleMapsUrl(alert.latitude, alert.longitude);
+        var dirUrl = "";
+        if (respondent) {
+            var rla = Number(respondent.latitude), rlo = Number(respondent.longitude);
+            if (isFinite(rla) && isFinite(rlo)) {
+                dirUrl = "https://www.google.com/maps/dir/?api=1&origin=" + encodeURIComponent(rla + "," + rlo) + "&destination=" + encodeURIComponent(alert.latitude + "," + alert.longitude);
+            }
+        }
+        var routeBlock = "";
+        if (dirUrl) {
+            routeBlock = '<p class="text-xs text-slate-500 dark:text-slate-400 mt-1">Emergency location. Orange line on the map: route from respondent base.</p>' +
+                '<a href="' + escapeHtml(dirUrl) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-sm font-medium transition-colors">Directions from respondent</a>';
+        }
         return '<div class="space-y-2 popup-alert" data-alert-id="' + alert.id + '">' +
             '<div class="flex items-center gap-2"><span class="status-dot recent"></span><span class="font-semibold text-slate-800 dark:text-slate-100">' + escapeHtml(alert.device_id) + "</span></div>" +
-            "<p class=\"text-sm text-slate-600 dark:text-slate-400\"><strong>Coordinates:</strong> " + alert.latitude.toFixed(5) + ", " + alert.longitude.toFixed(5) + "</p>" +
+            "<p class=\"text-sm text-slate-600 dark:text-slate-400\"><strong>Emergency location:</strong> " + alert.latitude.toFixed(5) + ", " + alert.longitude.toFixed(5) + "</p>" +
             "<p class=\"text-sm text-slate-600 dark:text-slate-400\"><strong>Time:</strong> " + escapeHtml(time) + "</p>" +
+            routeBlock +
             '<div class="flex flex-wrap gap-2 mt-2">' +
             '<a href="' + escapeHtml(gUrl) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-sm font-medium transition-colors">Open in Google Maps</a>' +
             '<button type="button" class="acknowledge-btn inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-green-600 hover:bg-green-700 text-white text-sm font-medium transition-colors" data-alert-id="' + alert.id + '">Acknowledge</button>' +
             "</div></div>";
     }
 
-    function updateMap(alerts, recentDeviceIds) {
+    function updateRespondentAndRoutes(respondent, alerts) {
+        if (!respondentRoutesLayer || !map) return;
+        respondentRoutesLayer.clearLayers();
+        routeRequestGeneration += 1;
+        var gen = routeRequestGeneration;
+        var rla = respondent && Number(respondent.latitude);
+        var rlo = respondent && Number(respondent.longitude);
+        if (!respondent || !isFinite(rla) || !isFinite(rlo)) return;
+        var respMarker = L.marker([rla, rlo], { icon: createRespondentIcon(), zIndexOffset: 50 });
+        var respPopup = '<div class="space-y-1">' +
+            '<p class="font-semibold text-slate-800 dark:text-slate-100">Respondent base</p>' +
+            '<p class="text-sm text-slate-600 dark:text-slate-400">' + rla.toFixed(5) + ", " + rlo.toFixed(5) + "</p>" +
+            '<p class="text-xs text-slate-500 dark:text-slate-400">Set in Settings. Driving routes on the map lead from here to each emergency when routing is available.</p>' +
+            '<a href="' + escapeHtml(googleMapsUrl(rla, rlo)) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-600 text-white text-xs font-medium transition-colors mt-1">Google Maps</a>' +
+            "</div>";
+        respMarker.bindPopup(L.popup({ maxWidth: 300 }).setContent(respPopup));
+        respondentRoutesLayer.addLayer(respMarker);
+        (alerts || []).forEach(function (alert) {
+            var tla = Number(alert.latitude), tlo = Number(alert.longitude);
+            if (!isFinite(tla) || !isFinite(tlo)) return;
+            var straight = [[rla, rlo], [tla, tlo]];
+            var fallbackLine = L.polyline(straight, { color: "#ea580c", weight: 3, opacity: 0.45, dashArray: "10 8" });
+            respondentRoutesLayer.addLayer(fallbackLine);
+            var osrm = "https://router.project-osrm.org/route/v1/driving/" + rlo + "," + rla + ";" + tlo + "," + tla + "?overview=full&geometries=geojson";
+            fetch(osrm)
+                .then(function (r) { return r.json(); })
+                .then(function (data) {
+                    if (gen !== routeRequestGeneration) return;
+                    if (!data || data.code !== "Ok" || !data.routes || !data.routes[0] || !data.routes[0].geometry) return;
+                    try {
+                        respondentRoutesLayer.removeLayer(fallbackLine);
+                    } catch (e) {}
+                    var raw = data.routes[0].geometry.coordinates;
+                    var latLngs = raw.map(function (c) { return [c[1], c[0]]; });
+                    respondentRoutesLayer.addLayer(L.polyline(latLngs, { color: "#ea580c", weight: 5, opacity: 0.9 }));
+                })
+                .catch(function () {});
+        });
+    }
+
+    function updateMap(alerts, recentDeviceIds, respondent) {
         if (!markersLayer || !map) return;
         markersLayer.clearLayers();
         var seen = new Set();
@@ -68,7 +150,7 @@
             if (seen.has(key)) return;
             seen.add(key);
             var marker = L.marker([alert.latitude, alert.longitude], { icon: createMarkerIcon() });
-            var popup = L.popup({ maxWidth: 320 }).setContent(createPopupContent(alert));
+            var popup = L.popup({ maxWidth: 340 }).setContent(createPopupContent(alert, respondent));
             marker.bindPopup(popup);
             markersLayer.addLayer(marker);
         });
@@ -196,10 +278,11 @@
                 previousAlertIds = currentIds;
                 updateStats(data);
                 renderAlertsList(alerts, data.recent_device_ids || []);
-                updateMap(alerts, data.recent_device_ids || []);
+                updateMap(alerts, data.recent_device_ids || [], data.respondent || null);
+                updateRespondentAndRoutes(data.respondent || null, alerts);
                 updateTrackingMarkers(data.tracks || []);
                 // Auto-fit only for emergency alerts — patroller map pan is manual (Center on device)
-                fitMapBoundsAlertsOnly(alerts);
+                fitMapBoundsAlertsOnly(alerts, data.respondent || null);
             })
             .catch(function (err) {
                 console.error("Failed to fetch alerts:", err);
@@ -208,16 +291,20 @@
             });
     }
 
-    function fitMapBoundsAlertsOnly(alerts) {
+    function fitMapBoundsAlertsOnly(alerts, respondent) {
         if (!map) return;
         var pts = [];
         (alerts || []).forEach(function (a) {
             var la = Number(a.latitude), lo = Number(a.longitude);
             if (isFinite(la) && isFinite(lo)) pts.push([la, lo]);
         });
+        if (respondent) {
+            var rla = Number(respondent.latitude), rlo = Number(respondent.longitude);
+            if (isFinite(rla) && isFinite(rlo)) pts.push([rla, rlo]);
+        }
         if (pts.length === 0) return;
         var b = L.latLngBounds(pts);
-        if (b.isValid()) map.fitBounds(b, { maxZoom: 16, padding: [24, 24] });
+        if (b.isValid()) map.fitBounds(b, { maxZoom: 16, padding: [40, 40] });
     }
 
     function updateCenterDeviceButtonState() {
@@ -255,26 +342,77 @@
         }
     }
 
+    function pushTrailPoint(deviceId, la, lo) {
+        var arr = trailsByDevice[deviceId] || [];
+        if (arr.length === 0) {
+            arr.push({ la: la, lo: lo });
+        } else {
+            var last = arr[arr.length - 1];
+            var d = haversineM(last.la, last.lo, la, lo);
+            if (d >= TRAIL_VERTEX_MIN_M) {
+                arr.push({ la: la, lo: lo });
+                while (arr.length > TRAIL_MAX_POINTS) arr.shift();
+            } else {
+                arr[arr.length - 1] = { la: la, lo: lo };
+            }
+        }
+        trailsByDevice[deviceId] = arr;
+    }
+
+    function isDeviceMovingThisPoll(t, la, lo) {
+        var seen = new Date(t.last_seen).getTime();
+        if (!isFinite(seen) || Date.now() - seen > 22000) return false;
+        var prev = trackPollPrev[t.device_id];
+        trackPollPrev[t.device_id] = { la: la, lo: lo };
+        if (!prev || !isFinite(prev.la) || !isFinite(prev.lo)) return false;
+        return haversineM(prev.la, prev.lo, la, lo) >= MOVE_DETECT_MIN_M;
+    }
+
     function updateTrackingMarkers(tracks) {
         latestTracks = tracks || [];
         updateCenterDeviceButtonState();
         if (!trackingLayer || !map) return;
         trackingLayer.clearLayers();
+        var ids = new Set();
+        (latestTracks).forEach(function (t) { ids.add(t.device_id); });
+        Object.keys(trailsByDevice).forEach(function (id) {
+            if (!ids.has(id)) delete trailsByDevice[id];
+        });
+        Object.keys(trackPollPrev).forEach(function (id) {
+            if (!ids.has(id)) delete trackPollPrev[id];
+        });
         (latestTracks).forEach(function (t) {
             var la = Number(t.latitude);
             var lo = Number(t.longitude);
             if (!isFinite(la) || !isFinite(lo)) return;
+            var moving = isDeviceMovingThisPoll(t, la, lo);
+            pushTrailPoint(t.device_id, la, lo);
+            var trail = trailsByDevice[t.device_id] || [];
+            if (trail.length >= 2) {
+                var latlngs = trail.map(function (p) { return [p.la, p.lo]; });
+                trackingLayer.addLayer(L.polyline(latlngs, {
+                    color: "#15803d",
+                    weight: 5,
+                    opacity: 0.55,
+                    lineCap: "round",
+                    lineJoin: "round",
+                }));
+            }
             var lastSeen = formatTime(t.last_seen);
             var gUrl = googleMapsUrl(la, lo);
+            var statusLine = moving
+                ? '<p class="text-xs font-medium text-emerald-600 dark:text-emerald-400">● Moving (live tracking)</p>'
+                : '<p class="text-xs text-slate-500 dark:text-slate-400">○ Live position (WiFi)</p>';
             var popup = '<div class="space-y-1">' +
                 '<div class="flex items-center gap-2"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#22c55e;"></span><span class="font-semibold text-slate-800 dark:text-slate-100">' + escapeHtml(t.device_id) + '</span></div>' +
-                '<p class="text-xs text-slate-500 dark:text-slate-400">Patroller live position</p>' +
+                statusLine +
                 '<p class="text-sm text-slate-600 dark:text-slate-400">' + la.toFixed(5) + ', ' + lo.toFixed(5) + '</p>' +
-                '<p class="text-sm text-slate-600 dark:text-slate-400">Last seen: ' + escapeHtml(lastSeen) + '</p>' +
+                '<p class="text-sm text-slate-600 dark:text-slate-400">Last update: ' + escapeHtml(lastSeen) + '</p>' +
+                '<p class="text-xs text-slate-500 dark:text-slate-400">Green trail builds as the patrol device moves (session only).</p>' +
                 '<a href="' + escapeHtml(gUrl) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-600 text-white text-xs font-medium transition-colors mt-1">Google Maps</a>' +
                 '</div>';
-            var marker = L.marker([la, lo], { icon: createTrackingIcon(), zIndexOffset: -100 });
-            marker.bindPopup(L.popup({ maxWidth: 280 }).setContent(popup));
+            var marker = L.marker([la, lo], { icon: createTrackingIcon(moving), zIndexOffset: 400 });
+            marker.bindPopup(L.popup({ maxWidth: 300 }).setContent(popup));
             trackingLayer.addLayer(marker);
         });
     }
@@ -338,7 +476,7 @@
         fetchTracks();
         setInterval(fetchAlerts, POLL_INTERVAL_MS);
         setInterval(fetchReceiverStatus, POLL_INTERVAL_MS);
-        setInterval(fetchTracks, POLL_INTERVAL_MS);
+        setInterval(fetchTracks, TRACK_POLL_INTERVAL_MS);
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
     else init();

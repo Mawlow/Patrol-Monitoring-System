@@ -21,6 +21,7 @@ REG_MODEM_CONFIG1 = 0x1D
 REG_MODEM_CONFIG2 = 0x1E
 REG_MODEM_CONFIG3 = 0x26
 REG_SYNC_WORD = 0x39
+REG_VERSION = 0x42
 
 MODE_LORA = 0x80
 MODE_TX = 0x83
@@ -74,6 +75,10 @@ class SX127x:
         self._write(REG_FRF_MID, (r >> 8) & 0xFF)
         self._write(REG_FRF_LSB, r & 0xFF)
         return True
+
+    def read_chip_version(self):
+        """Expect 0x12 for SX127x. 0x00 = check SPI/wiring/power."""
+        return self._read(REG_VERSION)
 
     def set_modem_config(self, sf=10, bw_khz=125, coding_rate=8):
         """Set spreading factor, bandwidth, coding rate for longer range. Must match on sender and receiver.

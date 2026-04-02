@@ -31,6 +31,10 @@ lora = lora_sx127x.SX127x(
     mosi_pin=getattr(config, "LORA_MOSI_PIN", 23),
 )
 lora.begin()
+_ver = lora.read_chip_version()
+print("LoRa chip version: 0x%02X (expect 0x12 for SX1276/77/78/79)" % _ver)
+if _ver != 0x12:
+    print("WARNING: Unexpected LoRa version. Check NSS/SCK/MISO/MOSI/RST wiring, 3.3V/GND, and module type.")
 lora.set_sync_word(config.LORA_SYNC_WORD)
 lora.set_modem_config(
     sf=getattr(config, "LORA_SF", 10),
@@ -42,14 +46,30 @@ lora.begin_receive()
 
 def connect_wifi():
     """Connect to WiFi using network module (same as Guardian Helmet)."""
+    ssid = getattr(config, "WIFI_SSID", None) or ""
+    if not ssid:
+        print("WiFi: WIFI_SSID is empty in config.py — set your router SSID.")
+        return False
     wlan.active(True)
-    if not wlan.isconnected():
-        wlan.connect(config.WIFI_SSID, config.WIFI_PASS)
-        for _ in range(30):
-            if wlan.isconnected():
-                break
-            time.sleep(0.5)
-    return wlan.isconnected()
+    if wlan.isconnected():
+        return True
+    print("WiFi: connecting to SSID %r ..." % (ssid,))
+    wlan.connect(config.WIFI_SSID, config.WIFI_PASS)
+    # Up to ~25s — routers/DHCP can be slow on first connect
+    for i in range(50):
+        if wlan.isconnected():
+            print("WiFi: connected.")
+            return True
+        time.sleep(0.5)
+        if (i + 1) % 10 == 0:
+            print("WiFi: still waiting... (%d s)" % ((i + 1) // 2))
+    # ESP32: STAT_IDLE=1000, CONNECTING=1001, GOT_IP=1010, WRONG_PASSWORD=202, NO_AP_FOUND=201
+    try:
+        st = wlan.status()
+        print("WiFi: failed. wlan.status() =", st, "(202=wrong password, 201=AP not found)")
+    except Exception:
+        print("WiFi: failed (could not read status).")
+    return False
 
 
 def _post_socket(host, port, path, body):
@@ -283,14 +303,19 @@ def _handle_http_client(conn):
 
 
 def run():
+    print("Patrol receiver (LoRa gateway) starting...")
     if not connect_wifi():
-        print("WiFi failed; check WIFI_SSID and WIFI_PASS in config.py")
+        print("")
+        print(">>> No IP to show — fix WiFi first, then restart. <<<")
+        print("    Check WIFI_SSID / WIFI_PASS in config.py (same network as the PC).")
+        print("    Thonny: enable the Shell / serial at 115200 baud to see these messages.")
         return
-    # Put this IP in the Flask web server so Flask can connect to this receiver
+    # Put this IP in the Flask web app: Dashboard -> Settings -> Receiver IP
     ip = wlan.ifconfig()[0]
     print("")
     print(">>> RECEIVER IP: %s <<<" % ip)
-    print("    Put this IP in the Flask server (RECEIVER_IP) to connect the two.")
+    print("    Web app: open Settings and paste this IP as Receiver IP (port %s)." % getattr(config, "HTTP_SERVER_PORT", 8080))
+    print("    Or set env RECEIVER_IP on the PC if you do not use Settings.")
     print("")
     port = getattr(config, "HTTP_SERVER_PORT", 8080)
     server = socket.socket()

@@ -37,9 +37,11 @@ FLASK_URL = "http://192.168.1.100:5000/api/emergency"  # Change IP to your Flask
 # Optional: full URL for live tracking (same host/port as Flask). If None, derived from FLASK_URL -> .../api/track
 TRACK_URL = None  # e.g. "http://192.168.1.100:5000/api/track"
 
-# Live tracking: sender sends GPS position to Flask every N seconds over WiFi.
-# The patroller's green dot moves on the dashboard map in real time.
-TRACKING_INTERVAL_SEC = 15  # How often to send GPS ping (seconds). Set to 0 or None to disable.
+# Live tracking: sender sends GPS position to Flask over WiFi so the dashboard shows real-time movement.
+# Updates happen at least every TRACKING_INTERVAL_SEC when stationary, and sooner when the device moves.
+TRACKING_INTERVAL_SEC = 8  # Max seconds between pings when not moving much. Set 0 to disable tracking.
+TRACKING_MIN_INTERVAL_SEC = 3  # Minimum seconds between pings when location changed by TRACKING_MOVE_METERS.
+TRACKING_MOVE_METERS = 18  # If GPS moves at least this far from last sent point, send again (after min interval).
 
 # SIM800L SMS (optional): set admin phone to enable SMS alert
 ADMIN_PHONE = None  # e.g. "+639171234567" or None to disable

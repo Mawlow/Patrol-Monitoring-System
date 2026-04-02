@@ -1,6 +1,7 @@
 # Patrol device: GPS + LoRa + emergency button (MicroPython)
 # Matches circuit: Emergency Button + GPS NEO-6M + ESP32 DevKit -> LoRa SX1278 -> Gateway -> API -> Web Portal
 # Fallback: if LoRa send fails and WiFi/FLASK_URL is configured, POST alert directly to Flask over WiFi.
+import math
 import time
 import machine
 import socket
@@ -36,7 +37,23 @@ button_pressed_at = 0
 button_was_down = False
 sent_this_press = False
 line_buf = b""
-_last_track_ms = 0
+_last_track_attempt_ms = 0
+_last_track_success_ms = 0
+_last_sent_lat = None
+_last_sent_lon = None
+
+
+def _haversine_m(a_lat, a_lon, b_lat, b_lon):
+    """Great-circle distance in meters (WGS84 sphere)."""
+    if a_lat == b_lat and a_lon == b_lon:
+        return 0.0
+    r = 6371000.0
+    p1 = math.radians(a_lat)
+    p2 = math.radians(b_lat)
+    dp = math.radians(b_lat - a_lat)
+    dl = math.radians(b_lon - a_lon)
+    x = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(min(1.0, math.sqrt(x)))
 
 
 def _wifi_connect(timeout_ms=8000):
@@ -113,11 +130,19 @@ def _wifi_post_alert():
 
 
 def _send_tracking_ping():
-    """Send current GPS position to Flask /api/track over WiFi for live map tracking."""
-    global _last_track_ms
+    """Send current GPS position to Flask /api/track over WiFi for live map tracking.
+
+    Sends on a fixed interval when mostly stationary, and sooner when the device has moved
+    enough (see TRACKING_MOVE_METERS / TRACKING_MIN_INTERVAL_SEC in config).
+    """
+    global _last_track_attempt_ms, _last_track_success_ms, _last_sent_lat, _last_sent_lon
     interval = getattr(config, "TRACKING_INTERVAL_SEC", 0)
     if not interval or interval <= 0:
         return
+    min_iv = getattr(config, "TRACKING_MIN_INTERVAL_SEC", 3)
+    move_m = getattr(config, "TRACKING_MOVE_METERS", 18)
+    if min_iv <= 0:
+        min_iv = 3
     # Need a valid GPS fix (skip 0,0) before counting interval — avoids wasting the timer before fix
     if lat == 0.0 and lon == 0.0:
         return
@@ -132,9 +157,24 @@ def _send_tracking_ping():
             base = base[:sl]
         track_url = base + "/api/track"
     now = time.ticks_ms()
-    if time.ticks_diff(now, _last_track_ms) < interval * 1000:
+    # Avoid stacking HTTP attempts if the loop is fast
+    if _last_track_attempt_ms and time.ticks_diff(now, _last_track_attempt_ms) < 1500:
         return
-    _last_track_ms = now
+    elapsed_succ = time.ticks_diff(now, _last_track_success_ms)
+    if _last_track_success_ms == 0:
+        elapsed_succ = interval * 1000 + 1
+    dist = 0.0
+    if _last_sent_lat is not None and _last_sent_lon is not None:
+        dist = _haversine_m(lat, lon, _last_sent_lat, _last_sent_lon)
+    should_periodic = elapsed_succ >= interval * 1000
+    should_move = (
+        _last_sent_lat is not None
+        and dist >= move_m
+        and elapsed_succ >= min_iv * 1000
+    )
+    if not should_periodic and not should_move:
+        return
+    _last_track_attempt_ms = now
     if not _wifi_connect(timeout_ms=6000):
         return
     body = '{"device_id":"%s","latitude":%.6f,"longitude":%.6f}' % (config.DEVICE_ID, lat, lon)
@@ -170,6 +210,8 @@ def _send_tracking_ping():
                 except ValueError:
                     pass
         if 200 <= code < 300:
+            _last_track_success_ms = now
+            _last_sent_lat, _last_sent_lon = lat, lon
             print("Track OK ->", track_url)
         else:
             print("Track HTTP", code, "->", track_url)
@@ -298,7 +340,14 @@ def run():
     _led_blink(3)
     tracking_on = getattr(config, "TRACKING_INTERVAL_SEC", 0) and getattr(config, "FLASK_URL", None)
     if tracking_on:
-        print("Live tracking: ON (every %d sec via WiFi)" % getattr(config, "TRACKING_INTERVAL_SEC", 15))
+        print(
+            "Live tracking: ON (max %ds, or after ~%dm move / %ds min via WiFi)"
+            % (
+                getattr(config, "TRACKING_INTERVAL_SEC", 8),
+                getattr(config, "TRACKING_MOVE_METERS", 18),
+                getattr(config, "TRACKING_MIN_INTERVAL_SEC", 3),
+            )
+        )
     else:
         print("Live tracking: OFF (set TRACKING_INTERVAL_SEC + FLASK_URL to enable)")
     print("--- All system components running ---")

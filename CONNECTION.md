@@ -8,6 +8,11 @@ For alerts (from the patrol button) to appear on the dashboard, the **Flask serv
    - On the **receiver** ESP32, run **main.py** (from the `esp32_receiver` folder).
    - You should see: `>>> RECEIVER IP: 192.168.x.x <<<` and `Serving GET /api/alerts on port 8080`.
 
+   **If you never see `RECEIVER IP`:**
+   - The IP is printed **only after WiFi connects**. Wrong `WIFI_SSID` / `WIFI_PASS` in `config.py` → you get `WiFi: failed` and **no IP line** (fix credentials, same band as your router, then soft-reset).
+   - Open **Thonny → View → Shell** (or serial monitor) at **115200 baud**; without the Shell you will not see prints.
+   - If the board **crashes on boot** (traceback before “Patrol receiver starting”), fix LoRa wiring/import errors first — `run()` never reaches the IP print.
+
 2. **Settings in the dashboard**
    - Open the web dashboard → **Settings**.
    - Enter the **receiver IP** exactly as shown (e.g. `192.168.1.8`).

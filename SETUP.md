@@ -106,8 +106,9 @@ The database file **`database.db`** is created automatically (tables: `alerts`, 
 Flask **pulls** alerts from the receiver; it does not wait for the receiver to push.
 
 1. Flash and run **`micropython/esp32_receiver/main.py`** on the **receiver** board.
-2. In Thonny (serial monitor), note the line like:  
-   `>>> RECEIVER IP: 192.168.1.50 <<<`
+2. In **Thonny Shell** (115200 baud), note the line like:  
+   `>>> RECEIVER IP: 192.168.1.50 <<<`  
+   **This line appears only after WiFi connects.** If you see `WiFi: failed` instead, fix `WIFI_SSID` / `WIFI_PASS` in `esp32_receiver/config.py` (see **[CONNECTION.md](CONNECTION.md)**).
 3. In the dashboard go to **Settings**.
 4. Enter:
    - **Receiver IP:** e.g. `192.168.1.50`

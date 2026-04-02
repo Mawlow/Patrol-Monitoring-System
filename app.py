@@ -1,5 +1,6 @@
 """Patrol Monitoring System - Flask application."""
 import os
+import re
 import time
 import threading
 from functools import wraps
@@ -50,11 +51,83 @@ def _receiver_poll_interval():
         return 5
 
 
+# Degrees/minutes/seconds + hemisphere, e.g. 9°52'55.2"N 123°35'55.4"E (comma optional between lat/lon)
+_RE_RESPONDENT_DMS = re.compile(
+    r"^\s*"
+    r"(?P<la_d>\d+(?:\.\d+)?)\s*°\s*"
+    r"(?P<la_m>\d+(?:\.\d+)?)\s*['\u2032′]\s*"
+    r'(?P<la_s>\d+(?:\.\d+)?)\s*["\u2033″]\s*'
+    r"(?P<la_h>[NnSs])\s*"
+    r"(?:,|\s)+"
+    r"(?P<lo_d>\d+(?:\.\d+)?)\s*°\s*"
+    r"(?P<lo_m>\d+(?:\.\d+)?)\s*['\u2032′]\s*"
+    r'(?P<lo_s>\d+(?:\.\d+)?)\s*["\u2033″]\s*'
+    r"(?P<lo_h>[EeWw])\s*$",
+    re.UNICODE,
+)
+# Fallback: decimal latitude, longitude (first = lat, second = lon)
+_RE_RESPONDENT_DECIMAL = re.compile(
+    r"^\s*(-?\d+(?:\.\d+)?)\s*[,;]\s*(-?\d+(?:\.\d+)?)\s*$",
+)
+
 # Dedup: avoid inserting the same alert from receiver within a short window
 _receiver_seen = set()
 _receiver_seen_max = 200
 # Last successful poll time (for "ESP32 connected" indicator)
 _receiver_last_ok = None
+
+
+def _dms_triple_to_decimal(deg: str, minutes: str, seconds: str, hemisphere: str) -> float:
+    d = float(deg) + float(minutes) / 60.0 + float(seconds) / 3600.0
+    if hemisphere.upper() in ("S", "W"):
+        d = -d
+    return d
+
+
+def parse_respondent_location(text: str):
+    """Parse respondent field: DMS pair (lat N/S then lon E/W) or 'lat, lon' decimals.
+
+    Returns (latitude, longitude) as floats, or None if text is empty/whitespace (clear field).
+    Raises ValueError if non-empty but invalid.
+    """
+    s = (text or "").strip()
+    if not s:
+        return None
+    m = _RE_RESPONDENT_DMS.match(s)
+    if m:
+        rla = _dms_triple_to_decimal(m.group("la_d"), m.group("la_m"), m.group("la_s"), m.group("la_h"))
+        rlo = _dms_triple_to_decimal(m.group("lo_d"), m.group("lo_m"), m.group("lo_s"), m.group("lo_h"))
+        return (rla, rlo)
+    m2 = _RE_RESPONDENT_DECIMAL.match(s)
+    if m2:
+        return (float(m2.group(1)), float(m2.group(2)))
+    raise ValueError("Invalid respondent location format")
+
+
+def format_respondent_dms(latitude: float, longitude: float) -> str:
+    """One-line DMS string for Settings display (matches common map/GPS notation)."""
+
+    def part(value: float, kind: str) -> str:
+        sign = -1.0 if value < 0 else 1.0
+        v = abs(float(value))
+        deg = int(v)
+        rem = (v - deg) * 60.0
+        mins = int(rem)
+        sec = (rem - mins) * 60.0
+        if sec >= 59.95:
+            sec = 0.0
+            mins += 1
+        if mins >= 60:
+            mins = 0
+            deg += 1
+        hemi = (
+            ("S" if sign < 0 else "N")
+            if kind == "lat"
+            else ("W" if sign < 0 else "E")
+        )
+        return '%d°%d\'%.1f"%s' % (deg, mins, sec, hemi)
+
+    return "%s %s" % (part(latitude, "lat"), part(longitude, "lon"))
 
 
 def _update_live_track_from_position(device_id: str, latitude: float, longitude: float) -> None:
@@ -224,14 +297,38 @@ def settings():
         set_setting("receiver_ip", receiver_ip)
         set_setting("receiver_port", receiver_port)
         set_setting("receiver_poll_interval", receiver_poll_interval)
+        respondent_loc = (request.form.get("respondent_location") or "").strip()
+        try:
+            parsed = parse_respondent_location(respondent_loc)
+        except ValueError:
+            return redirect(url_for("settings", err="coords"))
+        if parsed is None:
+            set_setting("respondent_latitude", "")
+            set_setting("respondent_longitude", "")
+        else:
+            rla, rlo = parsed
+            if not (-90.0 <= rla <= 90.0 and -180.0 <= rlo <= 180.0):
+                return redirect(url_for("settings", err="coords"))
+            set_setting("respondent_latitude", str(rla))
+            set_setting("respondent_longitude", str(rlo))
         return redirect(url_for("settings", saved=1))
+    r_lat_s = get_setting("respondent_latitude")
+    r_lon_s = get_setting("respondent_longitude")
+    respondent_location = ""
+    if r_lat_s and r_lon_s:
+        try:
+            respondent_location = format_respondent_dms(float(r_lat_s), float(r_lon_s))
+        except (TypeError, ValueError):
+            respondent_location = ""
     return render_template(
         "settings.html",
         username=session.get("username"),
         receiver_ip=get_setting("receiver_ip") or os.environ.get("RECEIVER_IP", ""),
         receiver_port=get_setting("receiver_port") or os.environ.get("RECEIVER_PORT", "8080"),
         receiver_poll_interval=get_setting("receiver_poll_interval") or os.environ.get("RECEIVER_POLL_INTERVAL", "5"),
+        respondent_location=respondent_location,
         saved=request.args.get("saved"),
+        err=request.args.get("err"),
     )
 
 
@@ -395,9 +492,21 @@ def api_alerts():
     for t in tracks:
         if t.get("last_seen") is not None:
             t["last_seen"] = _created_at_to_iso_utc(t["last_seen"])
+    respondent = None
+    _rls = get_setting("respondent_latitude")
+    _ros = get_setting("respondent_longitude")
+    if _rls and _ros:
+        try:
+            respondent = {
+                "latitude": float(_rls),
+                "longitude": float(_ros),
+            }
+        except (TypeError, ValueError):
+            respondent = None
     return jsonify({
         "alerts": alerts,
         "tracks": tracks,
+        "respondent": respondent,
         "total_count": get_alert_count(),
         "acknowledged_count": get_acknowledged_count(),
         "recent_device_ids": recent_device_ids,

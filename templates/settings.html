@@ -22,7 +22,7 @@
 <div class="px-4 sm:px-6 lg:px-8 py-6 max-w-2xl">
     <div class="rounded-xl bg-white dark:bg-slate-800 shadow-lg shadow-slate-200/50 dark:shadow-slate-900/50 border border-slate-200 dark:border-slate-700 p-6 transition-colors">
         <h2 class="text-lg font-semibold text-slate-800 dark:text-slate-100 mb-1">Settings</h2>
-        <p class="text-sm text-slate-500 dark:text-slate-400 mb-4">Set the ESP32 receiver IP so the web server can receive alerts when the patrol button is pressed.</p>
+        <p class="text-sm text-slate-500 dark:text-slate-400 mb-4">Set the ESP32 receiver IP so the web server can receive alerts when the patrol button is pressed. Optionally set a <strong>respondent base</strong> in degrees/minutes/seconds so the dashboard map shows routes from that point to each emergency.</p>
         <div class="mb-6 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-sm">
             <strong>Flask ↔ ESP32 connection (required for alerts to appear):</strong><br>
             1. Run <strong>main.py</strong> on the <strong>receiver</strong> ESP32. Note the <strong>RECEIVER IP</strong> it prints (e.g. 192.168.1.8).<br>
@@ -34,6 +34,11 @@
         {% if saved %}
         <div class="mb-4 p-3 rounded-lg bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 text-green-800 dark:text-green-200 text-sm">
             Settings saved. The server will use this receiver IP on the next poll cycle.
+        </div>
+        {% endif %}
+        {% if err == 'coords' %}
+        <div class="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 text-sm">
+            Respondent location: use one line like <code class="text-xs bg-slate-100 dark:bg-slate-700 px-1 rounded">9°52'55.2"N 123°35'55.4"E</code> (latitude with N/S, then longitude with E/W), or decimals <code class="text-xs bg-slate-100 dark:bg-slate-700 px-1 rounded">9.88167, 123.59872</code>. Leave the field empty to clear.
         </div>
         {% endif %}
 
@@ -58,6 +63,14 @@
                        min="2" max="120" placeholder="5"
                        class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:ring-2 focus:ring-amber-500 focus:border-amber-500 max-w-[8rem]">
                 <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">How often the server checks the receiver for new alerts (2–120 seconds).</p>
+            </div>
+            <div class="pt-4 border-t border-slate-200 dark:border-slate-700">
+                <label for="respondent_location" class="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1">Respondent base location (optional)</label>
+                <p class="text-xs text-slate-500 dark:text-slate-400 mb-2">One line: degrees, minutes, seconds, then hemisphere — <strong>latitude first</strong> (N/S), <strong>longitude second</strong> (E/W). Example: <code class="text-xs bg-slate-100 dark:bg-slate-700 px-1 rounded">9°52'55.2"N 123°35'55.4"E</code>. You may add a comma after the latitude. Alternative: decimal <code class="text-xs bg-slate-100 dark:bg-slate-700 px-1 rounded">lat, lon</code>. Empty = no route on the map.</p>
+                <input type="text" id="respondent_location" name="respondent_location" value="{{ respondent_location or '' }}"
+                       placeholder='9°52&#39;55.2&quot;N 123°35&#39;55.4&quot;E'
+                       autocomplete="off"
+                       class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:ring-2 focus:ring-amber-500 focus:border-amber-500 font-mono text-sm">
             </div>
             <div class="pt-2 flex flex-wrap gap-3 items-center">
                 <button type="submit" class="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-medium transition-colors focus:ring-2 focus:ring-amber-500 focus:ring-offset-2 dark:focus:ring-offset-slate-800">

@@ -21,6 +21,8 @@ REG_MODEM_CONFIG1 = 0x1D
 REG_MODEM_CONFIG2 = 0x1E
 REG_MODEM_CONFIG3 = 0x26
 REG_SYNC_WORD = 0x39
+# SX1276/77/78/79: version register reads 0x12 in LoRa-capable chips. 0x00/0xFF = bad SPI/wiring/power.
+REG_VERSION = 0x42
 
 MODE_LORA = 0x80
 MODE_TX = 0x83
@@ -75,6 +77,10 @@ class SX127x:
         self._write(REG_FRF_MID, (r >> 8) & 0xFF)
         self._write(REG_FRF_LSB, r & 0xFF)
         return True
+
+    def read_chip_version(self):
+        """Return REG_VERSION (expect 0x12 for SX127x). 0x00 usually means MISO/SPI/NSS/wiring or no power."""
+        return self._read(REG_VERSION)
 
     def set_modem_config(self, sf=10, bw_khz=125, coding_rate=8):
         """Set spreading factor, bandwidth, coding rate. Must match sender for RX to decode."""

@@ -25,6 +25,7 @@
  *   LED:          GPIO2 (built-in, active LOW on most boards)
  */
 
+#include <math.h>
 #include <SPI.h>
 #include <LoRa.h>
 #include <TinyGPSPlus.h>
@@ -69,8 +70,10 @@ const char* FLASK_URL   = "http://192.168.1.100:5000/api/emergency";
 // Flask server URL for live tracking. Set to "" to disable.
 const char* TRACK_URL   = "http://192.168.1.100:5000/api/track";
 
-// Live tracking interval in seconds (0 to disable)
-#define TRACKING_INTERVAL_SEC 15
+// Live tracking: max interval when stationary; also sends sooner when GPS moves TRACKING_MOVE_METERS (0 = disable)
+#define TRACKING_INTERVAL_SEC 8
+#define TRACKING_MIN_INTERVAL_SEC 3
+#define TRACKING_MOVE_METERS 18
 
 // ======================== END CONFIGURATION ========================
 
@@ -81,7 +84,21 @@ double lat = 0.0, lon = 0.0;
 bool buttonWasDown = false;
 unsigned long buttonPressedAt = 0;
 bool sentThisPress = false;
-unsigned long lastTrackMs = 0;
+unsigned long lastTrackAttemptMs = 0;
+unsigned long lastTrackSuccessMs = 0;
+double lastSentLat = 0.0, lastSentLon = 0.0;
+bool hasSentTrack = false;
+
+static double haversineM(double la1, double lo1, double la2, double lo2) {
+  const double R = 6371000.0;
+  const double DEG = 0.017453292519943295;
+  double r1 = la1 * DEG;
+  double r2 = la2 * DEG;
+  double dLa = (la2 - la1) * DEG;
+  double dLo = (lo2 - lo1) * DEG;
+  double s = sin(dLa * 0.5) * sin(dLa * 0.5) + cos(r1) * cos(r2) * sin(dLo * 0.5) * sin(dLo * 0.5);
+  return 2.0 * R * asin(fmin(1.0, sqrt(s)));
+}
 
 void ledOn() {
   digitalWrite(LED_PIN, LED_ACTIVE_LOW ? LOW : HIGH);
@@ -143,10 +160,22 @@ void readGPS() {
 
 void sendTrackingPing() {
   if (TRACKING_INTERVAL_SEC <= 0 || strlen(TRACK_URL) == 0) return;
-  if (millis() - lastTrackMs < (unsigned long)TRACKING_INTERVAL_SEC * 1000) return;
-  lastTrackMs = millis();
   if (lat == 0.0 && lon == 0.0) return;
+  unsigned long now = millis();
+  if (lastTrackAttemptMs != 0 && (now - lastTrackAttemptMs) < 1500UL) return;
 
+  unsigned long elapsedSucc =
+      (lastTrackSuccessMs == 0) ? (unsigned long)TRACKING_INTERVAL_SEC * 1000UL + 1UL : (now - lastTrackSuccessMs);
+  double dist = 0.0;
+  if (hasSentTrack) {
+    dist = haversineM(lat, lon, lastSentLat, lastSentLon);
+  }
+  bool shouldPeriodic = elapsedSucc >= (unsigned long)TRACKING_INTERVAL_SEC * 1000UL;
+  bool shouldMove = hasSentTrack && dist >= (double)TRACKING_MOVE_METERS
+                    && elapsedSucc >= (unsigned long)TRACKING_MIN_INTERVAL_SEC * 1000UL;
+  if (!shouldPeriodic && !shouldMove) return;
+
+  lastTrackAttemptMs = now;
   String body = "{\"device_id\":\"";
   body += DEVICE_ID;
   body += "\",\"latitude\":";
@@ -155,7 +184,12 @@ void sendTrackingPing() {
   body += String(lon, 6);
   body += "}";
 
-  httpPost(TRACK_URL, body);
+  if (httpPost(TRACK_URL, body)) {
+    lastTrackSuccessMs = now;
+    lastSentLat = lat;
+    lastSentLon = lon;
+    hasSentTrack = true;
+  }
 }
 
 void alertFeedback() {
@@ -242,7 +276,8 @@ void setup() {
     Serial.println("WiFi fallback: OFF");
   }
   if (TRACKING_INTERVAL_SEC > 0 && strlen(TRACK_URL) > 0) {
-    Serial.printf("Live tracking: ON (every %d sec) -> %s\n", TRACKING_INTERVAL_SEC, TRACK_URL);
+    Serial.printf("Live tracking: ON (<= %d sec, or after ~%dm move / %ds) -> %s\n",
+                  TRACKING_INTERVAL_SEC, TRACKING_MOVE_METERS, TRACKING_MIN_INTERVAL_SEC, TRACK_URL);
   } else {
     Serial.println("Live tracking: OFF");
   }
